@@ -316,7 +316,7 @@ class _OcrHighlightPainter extends CustomPainter {
       canvas.drawRRect(
         rRect,
         Paint()
-          ..color = color.withOpacity(0.15)
+          ..color = color.withValues(alpha: 0.15)
           ..style = PaintingStyle.fill,
       );
 
@@ -324,7 +324,7 @@ class _OcrHighlightPainter extends CustomPainter {
       canvas.drawRRect(
         rRect,
         Paint()
-          ..color = color.withOpacity(0.85)
+          ..color = color.withValues(alpha: 0.85)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.0,
       );

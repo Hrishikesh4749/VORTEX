@@ -19,7 +19,7 @@ class DocumentUploadScreen extends StatefulWidget {
   });
 
   @override
-  _DocumentUploadScreenState createState() => _DocumentUploadScreenState();
+  State<DocumentUploadScreen> createState() => _DocumentUploadScreenState();
 }
 
 class _DocumentUploadScreenState extends State<DocumentUploadScreen> {
@@ -96,8 +96,7 @@ class _DocumentUploadScreenState extends State<DocumentUploadScreen> {
                         .toString()
                         .toLowerCase()
                         .replaceAll(' ', '_');
-                    final userId =
-                        FirebaseAuth.instance.currentUser?.uid ?? '';
+                    final userId = FirebaseAuth.instance.currentUser?.uid ?? '';
 
                     return StreamBuilder<QuerySnapshot>(
                       stream: FirebaseFirestore.instance
@@ -142,17 +141,17 @@ class _DocumentUploadScreenState extends State<DocumentUploadScreen> {
                             decoration: BoxDecoration(
                               color: widget.isDarkMode
                                   ? const Color(0xFF2A3A5A)
-                                  : const Color(0xFFFFFFFF).withOpacity(0.9),
-                              borderRadius: BorderRadius.circular(10),
+                                  : const Color(0xFFFFFFFF).withValues(alpha: 0.9),
+                              borderRadius: BorderRadius.circular(12),
                               border: Border.all(
                                 color: status == 'Not Submitted'
                                     ? Colors.transparent
-                                    : statusColor.withOpacity(0.5),
+                                    : statusColor.withValues(alpha: 0.5),
                                 width: 1.5,
                               ),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withOpacity(
+                                  color: Colors.black.withValues(alpha: 
                                     widget.isDarkMode ? 0.3 : 0.1,
                                   ),
                                   blurRadius: 10,
@@ -188,7 +187,7 @@ class _DocumentUploadScreenState extends State<DocumentUploadScreen> {
                                   vertical: 4,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: statusColor.withOpacity(0.15),
+                                  color: statusColor.withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(20),
                                 ),
                                 child: Row(

@@ -23,7 +23,7 @@ class StudentDashboard extends StatefulWidget {
   });
 
   @override
-  _StudentDashboardState createState() => _StudentDashboardState();
+  State<StudentDashboard> createState() => _StudentDashboardState();
 }
 
 class _StudentDashboardState extends State<StudentDashboard> {
@@ -64,7 +64,10 @@ class _StudentDashboardState extends State<StudentDashboard> {
           onTabChange: _onItemTapped,
         );
       case 2:
-        return const NotificationsScreen();
+        return NotificationsScreen(
+          toggleDarkMode: widget.toggleDarkMode,
+          isDarkMode: widget.isDarkMode,
+        );
       default:
         return DashboardContent(onNavigateToUploads: () => _onItemTapped(1));
     }
@@ -225,38 +228,55 @@ class _StudentDashboardState extends State<StudentDashboard> {
                     ),
                     const SizedBox(height: 12),
                     const Text(
-                      "\ud83d\udcda Menu",
+                      "Menu",
                       style: TextStyle(
-                        fontSize: 26,
+                        fontSize: 22,
                         fontWeight: FontWeight.bold,
                         color: Color(0xFFFFFFFF),
+                        letterSpacing: 1.0,
                       ),
                     ),
                   ],
                 ),
               ),
+              _drawerItem(Icons.person_outline, "Profile", () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => ProfileScreen(
+                      toggleDarkMode: widget.toggleDarkMode,
+                      isDarkMode: widget.isDarkMode,
+                    ),
+                  ),
+                );
+              }, isDarkMode),
               _drawerItem(Icons.help, "FAQ", () {
                 Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (context) => FAQScreen(isDarkMode: isDarkMode)),
+                  MaterialPageRoute(
+                      builder: (context) => FAQScreen(isDarkMode: isDarkMode)),
                 );
               }, isDarkMode),
               _drawerItem(Icons.delete_outline, "Trash", () {
                 Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (context) => TrashScreen(isDarkMode: isDarkMode)),
+                  MaterialPageRoute(
+                      builder: (context) =>
+                          TrashScreen(isDarkMode: isDarkMode)),
                 );
               }, isDarkMode),
               _drawerItem(Icons.contact_support, "Help", () {
                 Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (context) => HelpScreen(isDarkMode: isDarkMode)),
+                  MaterialPageRoute(
+                      builder: (context) => HelpScreen(isDarkMode: isDarkMode)),
                 );
               }, isDarkMode),
               const Divider(),
               _drawerItem(
                 Icons.logout,
-                "Logout",
+                "Sign Out",
                 _signOut,
                 isDarkMode,
                 color: const Color(0xFFEF4444),
@@ -273,12 +293,10 @@ class _StudentDashboardState extends State<StudentDashboard> {
           return BottomNavigationBar(
             currentIndex: _selectedIndex,
             selectedItemColor: const Color(0xFF415A77),
-            unselectedItemColor: isDarkMode
-                ? const Color(0xFFB0C4DE)
-                : const Color(0xFF6B7280),
-            backgroundColor: isDarkMode
-                ? const Color(0xFF1B263B)
-                : const Color(0xFFF5F7FA),
+            unselectedItemColor:
+                isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
+            backgroundColor:
+                isDarkMode ? const Color(0xFF1B263B) : const Color(0xFFF5F7FA),
             onTap: _onItemTapped,
             items: [
               const BottomNavigationBarItem(
@@ -329,25 +347,15 @@ class _StudentDashboardState extends State<StudentDashboard> {
     String title,
     VoidCallback onTap,
     bool isDarkMode, {
-    Color color = Colors.black,
+    Color? color,
   }) {
+    final itemColor = color ??
+        (isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF415A77));
+    final textColor = color ??
+        (isDarkMode ? const Color(0xFFFFFFFF) : const Color(0xFF1B263B));
     return ListTile(
-      leading: Icon(
-        icon,
-        color: color != Colors.black
-            ? color
-            : (isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF415A77)),
-      ),
-      title: Text(
-        title,
-        style: TextStyle(
-          color: color != Colors.black
-              ? color
-              : (isDarkMode
-                  ? const Color(0xFFFFFFFF)
-                  : const Color(0xFF1B263B)),
-        ),
-      ),
+      leading: Icon(icon, color: itemColor),
+      title: Text(title, style: TextStyle(color: textColor)),
       onTap: onTap,
     );
   }

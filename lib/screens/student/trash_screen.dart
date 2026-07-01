@@ -7,7 +7,7 @@ class TrashScreen extends StatefulWidget {
   const TrashScreen({super.key, required this.isDarkMode});
 
   @override
-  _TrashScreenState createState() => _TrashScreenState();
+  State<TrashScreen> createState() => _TrashScreenState();
 }
 
 class _TrashScreenState extends State<TrashScreen> {
@@ -69,7 +69,10 @@ class _TrashScreenState extends State<TrashScreen> {
     }
   }
 
-  Future<void> _permanentlyDeleteNotification(String notificationId) async {
+  Future<void> _permanentlyDeleteNotification(
+    String notificationId, {
+    bool silent = false,
+  }) async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
 
@@ -81,13 +84,13 @@ class _TrashScreenState extends State<TrashScreen> {
           .doc(notificationId)
           .delete();
 
-      if (mounted) {
+      if (!silent && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Notification permanently deleted')),
         );
       }
     } catch (e) {
-      if (mounted) {
+      if (!silent && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error deleting notification: $e')),
         );
@@ -103,11 +106,10 @@ class _TrashScreenState extends State<TrashScreen> {
         final data = doc.data() as Map<String, dynamic>;
         final deletedAt = data['deletedAt'] as Timestamp?;
         if (deletedAt == null) continue;
-        final daysSince =
-            DateTime.now().difference(deletedAt.toDate()).inDays;
+        final daysSince = DateTime.now().difference(deletedAt.toDate()).inDays;
         if (daysSince >= 15) {
           _scheduledForDeletion.add(doc.id);
-          _permanentlyDeleteNotification(doc.id);
+          _permanentlyDeleteNotification(doc.id, silent: true);
         }
       }
     });
@@ -115,13 +117,16 @@ class _TrashScreenState extends State<TrashScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDarkMode = widget.isDarkMode;
+    // Use live theme instead of the stale widget prop so the screen reacts
+    // to system/in-app theme changes while it is open.
+    final isDarkMode = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text(
           'Trash',
-          style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFFFFFFF)),
+          style:
+              TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFFFFFFF)),
         ),
         centerTitle: true,
         backgroundColor: Colors.transparent,
@@ -174,9 +179,7 @@ class _TrashScreenState extends State<TrashScreen> {
                 final data = doc.data() as Map<String, dynamic>;
                 final deletedAt = data['deletedAt'] as Timestamp?;
                 if (deletedAt == null) return true;
-                return DateTime.now()
-                        .difference(deletedAt.toDate())
-                        .inDays <
+                return DateTime.now().difference(deletedAt.toDate()).inDays <
                     15;
               }).toList();
 
@@ -189,7 +192,7 @@ class _TrashScreenState extends State<TrashScreen> {
                           size: 72,
                           color: isDarkMode
                               ? const Color(0xFFB0C4DE)
-                              : const Color(0xFF415A77).withOpacity(0.4)),
+                              : const Color(0xFF415A77).withValues(alpha: 0.4)),
                       const SizedBox(height: 16),
                       Text(
                         'Trash is empty',
@@ -223,13 +226,10 @@ class _TrashScreenState extends State<TrashScreen> {
                   final doc = remaining[index];
                   final notification = doc.data() as Map<String, dynamic>;
                   final notificationId = doc.id;
-                  final deletedAt =
-                      notification['deletedAt'] as Timestamp?;
+                  final deletedAt = notification['deletedAt'] as Timestamp?;
                   final daysLeft = deletedAt != null
                       ? 15 -
-                          DateTime.now()
-                              .difference(deletedAt.toDate())
-                              .inDays
+                          DateTime.now().difference(deletedAt.toDate()).inDays
                       : 15;
 
                   // FIX: Wrap in Dismissible for swipe-to-delete UX
@@ -262,8 +262,7 @@ class _TrashScreenState extends State<TrashScreen> {
                         context: context,
                         builder: (ctx) => AlertDialog(
                           title: const Text('Delete Permanently?'),
-                          content: const Text(
-                              'This cannot be undone.'),
+                          content: const Text('This cannot be undone.'),
                           actions: [
                             TextButton(
                               onPressed: () => Navigator.pop(ctx, false),
@@ -297,8 +296,7 @@ class _TrashScreenState extends State<TrashScreen> {
                           notification['message'] ?? 'No message',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
-                            color:
-                                isDarkMode ? Colors.white : Colors.black,
+                            color: isDarkMode ? Colors.white : Colors.black,
                           ),
                         ),
                         subtitle: Column(
@@ -307,9 +305,8 @@ class _TrashScreenState extends State<TrashScreen> {
                             Text(
                               notification['documentType'] ?? '',
                               style: TextStyle(
-                                color: isDarkMode
-                                    ? Colors.white70
-                                    : Colors.grey,
+                                color:
+                                    isDarkMode ? Colors.white70 : Colors.grey,
                               ),
                             ),
                             Text(

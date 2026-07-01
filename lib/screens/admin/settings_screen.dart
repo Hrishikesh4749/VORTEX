@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '/screens/auth/auth_page.dart';
+import '/utils/app_constants.dart';
 
 class AdminSettingsScreen extends StatelessWidget {
   final VoidCallback toggleDarkMode;
@@ -54,8 +55,7 @@ class AdminSettingsScreen extends StatelessWidget {
             _settingsTile(
               icon: Icons.admin_panel_settings,
               title: 'Admin Account',
-              subtitle:
-                  FirebaseAuth.instance.currentUser?.email ?? 'Unknown',
+              subtitle: FirebaseAuth.instance.currentUser?.email ?? 'Unknown',
               isDarkMode: isDarkMode,
             ),
             const SizedBox(height: 12),
@@ -64,7 +64,8 @@ class AdminSettingsScreen extends StatelessWidget {
             _sectionHeader('Appearance', isDarkMode),
             _settingsTile(
               icon: isDarkMode ? Icons.nightlight_round : Icons.wb_sunny,
-              title: isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+              title:
+                  isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode',
               subtitle: 'Current: ${isDarkMode ? 'Dark' : 'Light'}',
               isDarkMode: isDarkMode,
               onTap: toggleDarkMode,
@@ -75,14 +76,15 @@ class AdminSettingsScreen extends StatelessWidget {
             _sectionHeader('Review Thresholds', isDarkMode),
             _settingsTile(
               icon: Icons.percent,
-              title: 'Auto-verify Threshold',
-              subtitle: '90% similarity triggers auto-verify',
+              title: 'Auto-verify Logic',
+              subtitle: 'All essential OCR fields must match to auto-verify',
               isDarkMode: isDarkMode,
             ),
             _settingsTile(
               icon: Icons.timer,
               title: 'Trash Retention',
-              subtitle: 'Deleted notifications retained for 15 days',
+              subtitle:
+                  'Deleted notifications kept for ${AppConstants.trashRetentionDays} days',
               isDarkMode: isDarkMode,
             ),
             const SizedBox(height: 12),
@@ -143,9 +145,7 @@ class AdminSettingsScreen extends StatelessWidget {
           fontSize: 12,
           fontWeight: FontWeight.bold,
           letterSpacing: 1.2,
-          color: isDarkMode
-              ? const Color(0xFFB0C4DE)
-              : const Color(0xFF415A77),
+          color: isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF415A77),
         ),
       ),
     );
@@ -166,9 +166,7 @@ class AdminSettingsScreen extends StatelessWidget {
       child: ListTile(
         leading: Icon(
           icon,
-          color: isDarkMode
-              ? const Color(0xFFB0C4DE)
-              : const Color(0xFF415A77),
+          color: isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF415A77),
         ),
         title: Text(
           title,
@@ -180,9 +178,8 @@ class AdminSettingsScreen extends StatelessWidget {
         subtitle: Text(
           subtitle,
           style: TextStyle(
-            color: isDarkMode
-                ? const Color(0xFFB0C4DE)
-                : const Color(0xFF6B7280),
+            color:
+                isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
             fontSize: 13,
           ),
         ),

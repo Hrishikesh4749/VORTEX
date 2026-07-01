@@ -23,6 +23,9 @@ class AadharCardForm extends StatefulWidget {
 }
 
 class _AadharCardFormState extends State<AadharCardForm> {
+  // Live theme — reacts to system/in-app theme changes without stale widget prop.
+  bool get _isDarkMode => Theme.of(context).brightness == Brightness.dark;
+
   final _formKey = GlobalKey<FormState>();
   final _aadharController = TextEditingController();
   final _nameController = TextEditingController();
@@ -109,10 +112,10 @@ class _AadharCardFormState extends State<AadharCardForm> {
           .collection('documents')
           .doc('aadhar_card')
           .set({
-            'name': _nameController.text.trim(),
-            'timestamp': FieldValue.serverTimestamp(),
-            'locked': false,
-          });
+        'name': _nameController.text.trim(),
+        'timestamp': FieldValue.serverTimestamp(),
+        'locked': false,
+      });
 
       await FirebaseFirestore.instance
           .collection('students')
@@ -122,48 +125,36 @@ class _AadharCardFormState extends State<AadharCardForm> {
           .collection('uploads')
           .add(data);
 
-      // Send notification to admin
-      await FirebaseFirestore.instance
-          .collection('notifications')
-          .doc('admin')
-          .collection('adminNotifications')
-          .add({
-            'message':
-                '${_nameController.text.trim()} has submitted Aadhar details',
-            'documentType': 'Aadhar Card',
-            'userId': user.uid,
-            'userName': _nameController.text.trim(),
-            'timestamp': FieldValue.serverTimestamp(),
-            'type': 'admin',
-            'isRead': false,
-          });
+      // Navigate to UploadDocumentScreen — the upload screen sends the
+      // admin notification after OCR so it carries the file URL and
+      // verification result (better than sending one here with no image yet).
 
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Aadhar details saved successfully')),
       );
 
-      // Navigate to UploadDocumentScreen
       Navigator.push(
         context,
         MaterialPageRoute(
-          builder:
-              (context) => UploadDocumentScreen(
-                title: 'Aadhar Card',
-                toggleDarkMode: widget.toggleDarkMode,
-                isDarkMode: widget.isDarkMode,
-                expectedValues: {
-                  'aadharNumber': aadharNumber,
-                  'name': _nameController.text.trim(),
-                  'dob': _dobController.text.trim(),
-                  'gender': _selectedGender ?? '',
-                  'address': _addressController.text.trim(),
-                  'state': _selectedState ?? '',
-                },
-                essentialFields: ['aadharNumber', 'name', 'dob', 'gender'],
-              ),
+          builder: (context) => UploadDocumentScreen(
+            title: 'Aadhar Card',
+            toggleDarkMode: widget.toggleDarkMode,
+            isDarkMode: _isDarkMode,
+            expectedValues: {
+              'aadharNumber': aadharNumber,
+              'name': _nameController.text.trim(),
+              'dob': _dobController.text.trim(),
+              'gender': _selectedGender ?? '',
+              'address': _addressController.text.trim(),
+              'state': _selectedState ?? '',
+            },
+            essentialFields: ['aadharNumber', 'name', 'dob', 'gender'],
+          ),
         ),
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text('Failed to save: $e')));
@@ -188,241 +179,250 @@ class _AadharCardFormState extends State<AadharCardForm> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Aadhar Card',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
+        centerTitle: true,
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [Color(0xFF415A77), Color(0xFF1B263B)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+        ),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          onPressed: () => Navigator.pop(context),
+        ),
+        actions: [
+          IconButton(
+            icon: Icon(
+              _isDarkMode ? Icons.nightlight_round : Icons.wb_sunny,
+              color: Colors.white,
+            ),
+            onPressed: widget.toggleDarkMode,
+          ),
+        ],
+      ),
       body: Container(
         decoration: BoxDecoration(
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors:
-                widget.isDarkMode
-                    ? [const Color(0xFF1B263B), const Color(0xFF0A111F)]
-                    : [const Color(0xFFFFFFFF), const Color(0xFFF5F7FA)],
+            colors: _isDarkMode
+                ? [const Color(0xFF1B263B), const Color(0xFF0A111F)]
+                : [const Color(0xFFFFFFFF), const Color(0xFFF5F7FA)],
           ),
         ),
         child: SafeArea(
-          child: Column(
-            children: [
-              _buildAppBar(),
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24.0),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color:
-                            widget.isDarkMode
-                                ? const Color(0xFF2A3A5A)
-                                : const Color(0xFFFFFFFF),
-                        borderRadius: BorderRadius.circular(12),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(
-                              widget.isDarkMode ? 0.3 : 0.1,
-                            ),
-                            blurRadius: 10,
-                            offset: const Offset(0, 5),
-                          ),
-                        ],
+          child: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: _isDarkMode
+                      ? const Color(0xFF2A3A5A)
+                      : const Color(0xFFFFFFFF),
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: _isDarkMode ? 0.3 : 0.1,
                       ),
-                      padding: const EdgeInsets.all(16.0),
-                      child: Form(
-                        key: _formKey,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _buildFieldLabel("Aadhar Number"),
-                            const SizedBox(height: 8),
-                            TextFormField(
-                              controller: _aadharController,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                                LengthLimitingTextInputFormatter(14),
-                                _AadharNumberInputFormatter(),
-                              ],
-                              style: TextStyle(
-                                color: widget.isDarkMode
-                                    ? const Color(0xFFFFFFFF)
+                      blurRadius: 10,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+                ),
+                padding: const EdgeInsets.all(16.0),
+                child: Form(
+                  key: _formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildFieldLabel("Aadhar Number"),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _aadharController,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                          LengthLimitingTextInputFormatter(14),
+                          _AadharNumberInputFormatter(),
+                        ],
+                        style: TextStyle(
+                          color: _isDarkMode
+                              ? const Color(0xFFFFFFFF)
+                              : const Color(0xFF1B263B),
+                        ),
+                        decoration: _buildInputDecoration(
+                          hintText: "Aadhar Number (XXXX XXXX XXXX)",
+                        ),
+                        validator: (value) => _isValidAadhar(value ?? '')
+                            ? null
+                            : "Enter valid Aadhar number (XXXX XXXX XXXX)",
+                      ),
+                      _spacing(),
+                      _buildFieldLabel("Name"),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _nameController,
+                        style: TextStyle(
+                          color: _isDarkMode
+                              ? const Color(0xFFFFFFFF)
+                              : const Color(0xFF1B263B),
+                        ),
+                        decoration: _buildInputDecoration(
+                          hintText: "Enter name",
+                        ),
+                        validator: (value) => _isValidName(value ?? '')
+                            ? null
+                            : "Name should contain only letters",
+                      ),
+                      _spacing(),
+                      _buildFieldLabel("Date of Birth"),
+                      const SizedBox(height: 8),
+                      GestureDetector(
+                        onTap: () => _selectDate(context),
+                        child: AbsorbPointer(
+                          child: TextFormField(
+                            controller: _dobController,
+                            style: TextStyle(
+                              color: _isDarkMode
+                                  ? const Color(0xFFFFFFFF)
+                                  : const Color(0xFF1B263B),
+                            ),
+                            decoration: _buildInputDecoration(
+                              hintText: "DD/MM/YYYY",
+                              suffixIcon: Icon(
+                                Icons.calendar_month,
+                                color: _isDarkMode
+                                    ? const Color(0xFFB0C4DE)
                                     : const Color(0xFF1B263B),
                               ),
-                              decoration: _buildInputDecoration(
-                                hintText: "Aadhar Number (XXXX XXXX XXXX)",
-                              ),
-                              validator:
-                                  (value) =>
-                                      _isValidAadhar(value ?? '')
-                                          ? null
-                                          : "Enter valid Aadhar number (XXXX XXXX XXXX)",
                             ),
-                            _spacing(),
-                            _buildFieldLabel("Name"),
-                            const SizedBox(height: 8),
-                            TextFormField(
-                              controller: _nameController,
-                              style: TextStyle(
-                                color: widget.isDarkMode
-                                    ? const Color(0xFFFFFFFF)
-                                    : const Color(0xFF1B263B),
-                              ),
-                              decoration: _buildInputDecoration(
-                                hintText: "Enter name",
-                              ),
-                              validator:
-                                  (value) =>
-                                      _isValidName(value ?? '')
-                                          ? null
-                                          : "Name should contain only letters",
-                            ),
-                            _spacing(),
-                            _buildFieldLabel("Date of Birth"),
-                            const SizedBox(height: 8),
-                            GestureDetector(
-                              onTap: () => _selectDate(context),
-                              child: AbsorbPointer(
-                                child: TextFormField(
-                                  controller: _dobController,
+                            validator: (value) => value?.isEmpty ?? true
+                                ? 'Select Date of Birth'
+                                : null,
+                          ),
+                        ),
+                      ),
+                      _spacing(),
+                      _buildFieldLabel("Gender"),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        initialValue: _selectedGender,
+                        decoration: _buildInputDecoration(),
+                        dropdownColor: _isDarkMode
+                            ? const Color(0xFF2A3A5A)
+                            : const Color(0xFFFFFFFF),
+                        items: ["Male", "Female", "Other"]
+                            .map(
+                              (g) => DropdownMenuItem(
+                                value: g,
+                                child: Text(
+                                  g,
                                   style: TextStyle(
-                                    color: widget.isDarkMode
+                                    color: _isDarkMode
                                         ? const Color(0xFFFFFFFF)
                                         : const Color(0xFF1B263B),
                                   ),
-                                  decoration: _buildInputDecoration(
-                                    hintText: "DD/MM/YYYY",
-                                    suffixIcon: Icon(
-                                      Icons.calendar_month,
-                                      color: widget.isDarkMode
-                                          ? const Color(0xFFB0C4DE)
-                                          : const Color(0xFF1B263B),
-                                    ),
-                                  ),
-                                  validator:
-                                      (value) =>
-                                          value?.isEmpty ?? true
-                                              ? 'Select Date of Birth'
-                                              : null,
                                 ),
                               ),
-                            ),
-                            _spacing(),
-                            _buildFieldLabel("Gender"),
-                            const SizedBox(height: 8),
-                            DropdownButtonFormField<String>(
-                              value: _selectedGender,
-                              decoration: _buildInputDecoration(),
-                              dropdownColor: widget.isDarkMode
-                                  ? const Color(0xFF2A3A5A)
-                                  : const Color(0xFFFFFFFF),
-                              items:
-                                  ["Male", "Female", "Other"]
-                                      .map(
-                                        (g) => DropdownMenuItem(
-                                          value: g,
-                                          child: Text(
-                                            g,
-                                            style: TextStyle(
-                                              color: widget.isDarkMode
-                                                  ? const Color(0xFFFFFFFF)
-                                                  : const Color(0xFF1B263B),
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                      .toList(),
-                              onChanged: (value) {
-                                setState(() {
-                                  _selectedGender = value;
-                                });
-                              },
-                              validator:
-                                  (value) =>
-                                      value == null ? 'Select gender' : null,
-                              style: TextStyle(
-                                color: widget.isDarkMode
-                                    ? const Color(0xFFFFFFFF)
-                                    : const Color(0xFF1B263B),
-                              ),
-                              icon: Icon(
-                                Icons.arrow_drop_down,
-                                color: widget.isDarkMode
-                                    ? const Color(0xFFB0C4DE)
-                                    : const Color(0xFF1B263B),
-                              ),
-                            ),
-                            _spacing(),
-                            _buildFieldLabel("Address"),
-                            const SizedBox(height: 8),
-                            TextFormField(
-                              controller: _addressController,
-                              style: TextStyle(
-                                color: widget.isDarkMode
-                                    ? const Color(0xFFFFFFFF)
-                                    : const Color(0xFF1B263B),
-                              ),
-                              decoration: _buildInputDecoration(
-                                hintText: "Enter address",
-                              ),
-                              maxLines: 3,
-                              validator:
-                                  (value) =>
-                                      value?.isEmpty ?? true
-                                          ? 'Enter address'
-                                          : null,
-                            ),
-                            _spacing(),
-                            _buildFieldLabel("State"),
-                            const SizedBox(height: 8),
-                            DropdownButtonFormField<String>(
-                              value: _selectedState,
-                              decoration: _buildInputDecoration(),
-                              dropdownColor: widget.isDarkMode
-                                  ? const Color(0xFF2A3A5A)
-                                  : const Color(0xFFFFFFFF),
-                              items:
-                                  _states
-                                      .map(
-                                        (s) => DropdownMenuItem(
-                                          value: s,
-                                          child: Text(
-                                            s,
-                                            style: TextStyle(
-                                              color: widget.isDarkMode
-                                                  ? const Color(0xFFFFFFFF)
-                                                  : const Color(0xFF1B263B),
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                      .toList(),
-                              onChanged: (value) {
-                                setState(() {
-                                  _selectedState = value;
-                                });
-                              },
-                              validator:
-                                  (value) =>
-                                      value == null ? 'Select state' : null,
-                              style: TextStyle(
-                                color: widget.isDarkMode
-                                    ? const Color(0xFFFFFFFF)
-                                    : const Color(0xFF1B263B),
-                              ),
-                              icon: Icon(
-                                Icons.arrow_drop_down,
-                                color: widget.isDarkMode
-                                    ? const Color(0xFFB0C4DE)
-                                    : const Color(0xFF1B263B),
-                              ),
-                            ),
-                            _spacing(),
-                            _buildSubmitButton(),
-                          ],
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          setState(() {
+                            _selectedGender = value;
+                          });
+                        },
+                        validator: (value) =>
+                            value == null ? 'Select gender' : null,
+                        style: TextStyle(
+                          color: _isDarkMode
+                              ? const Color(0xFFFFFFFF)
+                              : const Color(0xFF1B263B),
+                        ),
+                        icon: Icon(
+                          Icons.arrow_drop_down,
+                          color: _isDarkMode
+                              ? const Color(0xFFB0C4DE)
+                              : const Color(0xFF1B263B),
                         ),
                       ),
-                    ),
+                      _spacing(),
+                      _buildFieldLabel("Address"),
+                      const SizedBox(height: 8),
+                      TextFormField(
+                        controller: _addressController,
+                        style: TextStyle(
+                          color: _isDarkMode
+                              ? const Color(0xFFFFFFFF)
+                              : const Color(0xFF1B263B),
+                        ),
+                        decoration: _buildInputDecoration(
+                          hintText: "Enter address",
+                        ),
+                        maxLines: 3,
+                        validator: (value) =>
+                            value?.isEmpty ?? true ? 'Enter address' : null,
+                      ),
+                      _spacing(),
+                      _buildFieldLabel("State"),
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        initialValue: _selectedState,
+                        decoration: _buildInputDecoration(),
+                        dropdownColor: _isDarkMode
+                            ? const Color(0xFF2A3A5A)
+                            : const Color(0xFFFFFFFF),
+                        items: _states
+                            .map(
+                              (s) => DropdownMenuItem(
+                                value: s,
+                                child: Text(
+                                  s,
+                                  style: TextStyle(
+                                    color: _isDarkMode
+                                        ? const Color(0xFFFFFFFF)
+                                        : const Color(0xFF1B263B),
+                                  ),
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) {
+                          setState(() {
+                            _selectedState = value;
+                          });
+                        },
+                        validator: (value) =>
+                            value == null ? 'Select state' : null,
+                        style: TextStyle(
+                          color: _isDarkMode
+                              ? const Color(0xFFFFFFFF)
+                              : const Color(0xFF1B263B),
+                        ),
+                        icon: Icon(
+                          Icons.arrow_drop_down,
+                          color: _isDarkMode
+                              ? const Color(0xFFB0C4DE)
+                              : const Color(0xFF1B263B),
+                        ),
+                      ),
+                      _spacing(),
+                      _buildSubmitButton(),
+                    ],
                   ),
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -433,11 +433,10 @@ class _AadharCardFormState extends State<AadharCardForm> {
     return Text(
       label,
       style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        fontWeight: FontWeight.bold,
-        color: widget.isDarkMode
-            ? const Color(0xFFFFFFFF)
-            : const Color(0xFF1B263B),
-      ),
+            fontWeight: FontWeight.bold,
+            color:
+                _isDarkMode ? const Color(0xFFFFFFFF) : const Color(0xFF1B263B),
+          ),
     );
   }
 
@@ -448,65 +447,28 @@ class _AadharCardFormState extends State<AadharCardForm> {
     return InputDecoration(
       hintText: hintText,
       hintStyle: TextStyle(
-        color: widget.isDarkMode
-            ? const Color(0xFFB0C4DE)
-            : const Color(0xFF6B7280),
+        color: _isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
       ),
       suffixIcon: suffixIcon,
       filled: true,
-      fillColor: widget.isDarkMode
-          ? const Color(0xFF3B4A6B)
-          : const Color(0xFFE6E9EF),
+      fillColor:
+          _isDarkMode ? const Color(0xFF3B4A6B) : const Color(0xFFF1F5F9),
       border: const OutlineInputBorder(
         borderRadius: BorderRadius.all(Radius.circular(12)),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: const BorderRadius.all(Radius.circular(12)),
-        borderSide: widget.isDarkMode
+        borderSide: _isDarkMode
             ? const BorderSide(color: Color(0xFFB0C4DE), width: 1.0)
             : BorderSide.none,
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: const BorderRadius.all(Radius.circular(12)),
-        borderSide: widget.isDarkMode
+        borderSide: _isDarkMode
             ? const BorderSide(color: Color(0xFFB0C4DE), width: 1.0)
             : BorderSide.none,
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-    );
-  }
-
-  Widget _buildAppBar() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Color(0xFF415A77), Color(0xFF1B263B)],
-        ),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
-              ),
-              const SizedBox(width: 8),
-              const Text(
-                'AADHAR DETAILS',
-                style: TextStyle(
-                  color: Color(0xFFFFFFFF),
-                  fontWeight: FontWeight.bold,
-                  fontSize: 28,
-                  letterSpacing: 1.5,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 
@@ -531,23 +493,22 @@ class _AadharCardFormState extends State<AadharCardForm> {
           shadowColor: Colors.transparent,
           padding: const EdgeInsets.symmetric(vertical: 16),
         ),
-        child:
-            _isLoading
-                ? const CircularProgressIndicator(color: Color(0xFFFFFFFF))
-                : const Text(
-                  'Continue to Upload',
-                  style: TextStyle(
-                    fontSize: 16,
-                    color: Color(0xFFFFFFFF),
-                    shadows: [
-                      Shadow(
-                        color: Colors.black26,
-                        offset: Offset(1, 1),
-                        blurRadius: 2,
-                      ),
-                    ],
-                  ),
+        child: _isLoading
+            ? const CircularProgressIndicator(color: Color(0xFFFFFFFF))
+            : const Text(
+                'Continue to Upload',
+                style: TextStyle(
+                  fontSize: 16,
+                  color: Color(0xFFFFFFFF),
+                  shadows: [
+                    Shadow(
+                      color: Colors.black26,
+                      offset: Offset(1, 1),
+                      blurRadius: 2,
+                    ),
+                  ],
                 ),
+              ),
       ),
     );
   }

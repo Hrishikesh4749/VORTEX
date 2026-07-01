@@ -1,0 +1,90 @@
+rules_version = '2';
+
+// Vortex Dashboard — Firestore security rules.
+// Deploy: firebase deploy --only firestore:rules --project fire-setup-33812
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── helpers ────────────────────────────────────────────────────────────
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isAdminEmail() {
+      return isSignedIn()
+          && request.auth.token.email != null
+          && request.auth.token.email.matches('.*@admin[.]vortexapp[.]com');
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // ── users ───────────────────────────────────────────────────────────────
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+          && (request.resource.data.role == 'student'
+              || (request.resource.data.role == 'admin' && isAdminEmail()));
+      allow update: if isOwner(uid)
+          && (request.resource.data.role == 'student'
+              || (request.resource.data.role == 'admin' && isAdminEmail()));
+      allow delete: if false;
+    }
+
+    // ── students ────────────────────────────────────────────────────────────
+    match /students/{uid} {
+      allow read, write: if isOwner(uid) || isAdmin();
+
+      match /documents/{docType} {
+        allow read, write: if isOwner(uid) || isAdmin();
+
+        match /uploads/{uploadId} {
+          allow read:   if isOwner(uid) || isAdmin();
+          allow create: if isOwner(uid);
+          allow update: if isOwner(uid) || isAdmin();
+          allow delete: if isOwner(uid) || isAdmin();
+        }
+      }
+    }
+
+    // ── collection-group query for the admin dashboard ──────────────────────
+    // The admin dashboard uses collectionGroup('uploads') to fetch all
+    // submissions across every student.  Without this rule the query fails
+    // with PERMISSION_DENIED even though the per-path rule above allows it.
+    match /{path=**}/uploads/{uploadId} {
+      allow read: if isAdmin();
+      // Individual write access is still governed by the per-path rule above.
+      allow write: if isAdmin();
+    }
+
+    // ── notifications ────────────────────────────────────────────────────────
+    // Per-user inbox (students).
+    match /notifications/{ownerId}/userNotifications/{notifId} {
+      allow read, update, delete: if isOwner(ownerId) || isAdmin();
+      allow create: if isOwner(ownerId) || isAdmin();
+    }
+
+    match /notifications/{ownerId}/trash/{notifId} {
+      allow read, write: if isOwner(ownerId) || isAdmin();
+    }
+
+    // Admin inbox — any signed-in user may create (to notify admin on upload),
+    // only admins may read/manage.
+    match /notifications/admin/adminNotifications/{notifId} {
+      allow read, update, delete: if isAdmin();
+      allow create: if isSignedIn();
+    }
+
+    match /notifications/admin/trash/{notifId} {
+      allow read, write: if isAdmin();
+    }
+  }
+}

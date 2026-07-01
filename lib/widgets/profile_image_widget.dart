@@ -14,7 +14,7 @@ class ProfileImageWidget extends StatefulWidget {
   });
 
   @override
-  _ProfileImageWidgetState createState() => _ProfileImageWidgetState();
+  State<ProfileImageWidget> createState() => _ProfileImageWidgetState();
 }
 
 class _ProfileImageWidgetState extends State<ProfileImageWidget> {
@@ -39,8 +39,8 @@ class _ProfileImageWidgetState extends State<ProfileImageWidget> {
     return CircleAvatar(
       radius: widget.radius,
       backgroundColor: widget.isDarkMode
-          ? const Color(0xFFB0C4DE).withOpacity(0.2)
-          : const Color(0xFF415A77).withOpacity(0.2),
+          ? const Color(0xFFB0C4DE).withValues(alpha: 0.2)
+          : const Color(0xFF415A77).withValues(alpha: 0.2),
       backgroundImage: _imagePath != null && File(_imagePath!).existsSync()
           ? FileImage(File(_imagePath!))
           : null,

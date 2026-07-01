@@ -146,8 +146,8 @@ class _DocumentManagementScreenState extends State<DocumentManagementScreen> {
                           Icon(Icons.person_search,
                               size: 64,
                               color: _isDarkMode
-                                  ? const Color(0xFFB0C4DE).withOpacity(0.4)
-                                  : const Color(0xFF415A77).withOpacity(0.3)),
+                                  ? const Color(0xFFB0C4DE).withValues(alpha: 0.4)
+                                  : const Color(0xFF415A77).withValues(alpha: 0.3)),
                           const SizedBox(height: 12),
                           Text(
                             'No students found',
@@ -187,7 +187,7 @@ class _DocumentManagementScreenState extends State<DocumentManagementScreen> {
                         child: ExpansionTile(
                           leading: CircleAvatar(
                             backgroundColor:
-                                const Color(0xFF415A77).withOpacity(0.2),
+                                const Color(0xFF415A77).withValues(alpha: 0.2),
                             child: const Icon(Icons.person,
                                 color: Color(0xFF415A77)),
                           ),
@@ -266,7 +266,7 @@ class _DocumentManagementScreenState extends State<DocumentManagementScreen> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: _statusColor(status).withOpacity(0.15),
+                  color: _statusColor(status).withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(

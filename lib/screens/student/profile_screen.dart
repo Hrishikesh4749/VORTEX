@@ -3,11 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:fluttertoast/fluttertoast.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl_phone_field/intl_phone_field.dart';
 import '/utils/profile_image_notifier.dart';
-import '/services/storage_service.dart'; // FIX: upload to Firebase Storage
+import '/services/storage_service.dart';
 
 class ProfileScreen extends StatefulWidget {
   final VoidCallback toggleDarkMode;
@@ -20,7 +19,7 @@ class ProfileScreen extends StatefulWidget {
   });
 
   @override
-  _ProfileScreenState createState() => _ProfileScreenState();
+  State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
@@ -28,6 +27,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final ImagePicker _picker = ImagePicker();
   bool _isUploading = false;
   String? _imagePath;
+  bool _imagePathExists = false; // cached — avoids sync I/O during build
 
   // Edit mode controllers
   bool _editingPhone = false;
@@ -35,7 +35,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   final _phoneController = TextEditingController();
   final _firstNameController = TextEditingController();
   final _lastNameController = TextEditingController();
-  
+
   String _selectedCountryCode = '+91'; // Default to India
 
   @override
@@ -47,8 +47,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _loadImagePath() async {
     final prefs = await SharedPreferences.getInstance();
     if (mounted) {
+      final path = prefs.getString('profile_image_path_${user!.uid}');
+      final exists = path != null && File(path).existsSync();
       setState(() {
-        _imagePath = prefs.getString('profile_image_path_${user!.uid}');
+        _imagePath = path;
+        _imagePathExists = exists;
       });
     }
   }
@@ -84,12 +87,31 @@ class _ProfileScreenState extends State<ProfileScreen> {
       await prefs.setString('profile_image_path_${user!.uid}', pickedFile.path);
 
       if (mounted) {
-        setState(() => _imagePath = pickedFile.path);
+        setState(() {
+          _imagePath = pickedFile.path;
+          _imagePathExists = File(pickedFile.path).existsSync();
+        });
       }
 
-      Fluttertoast.showToast(msg: 'Profile image updated!');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Profile image updated!'),
+            backgroundColor: Color(0xFF10B981),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     } catch (e) {
-      Fluttertoast.showToast(msg: 'Error uploading image: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Error uploading image: $e'),
+            backgroundColor: const Color(0xFFEF4444),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     } finally {
       if (mounted) setState(() => _isUploading = false);
     }
@@ -97,7 +119,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _saveField(String field, String value) async {
     try {
-      final userRef = FirebaseFirestore.instance.collection('students').doc(user!.uid);
+      final userRef =
+          FirebaseFirestore.instance.collection('students').doc(user!.uid);
       await userRef.update({field: value.trim()});
 
       if (field == 'firstName' || field == 'lastName') {
@@ -113,17 +136,36 @@ class _ProfileScreenState extends State<ProfileScreen> {
           // Note: The submissions under `students -> documents -> uploads` don't store the name directly,
           // but they keep the name in the parent document and in adminNotifications.
           // The admin dashboard fetches the name from the student's root doc! So updating the root doc is actually enough for the dashboard.
-          
+
           // However, we should update the name field in the 'users' collection to keep them perfectly synced.
-          await FirebaseFirestore.instance.collection('users').doc(user!.uid).update({
+          await FirebaseFirestore.instance
+              .collection('users')
+              .doc(user!.uid)
+              .update({
             'name': fullName,
           }).catchError((_) {}); // Ignore if field doesn't exist yet
         }
       }
 
-      Fluttertoast.showToast(msg: 'Updated successfully');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Updated successfully'),
+            backgroundColor: Color(0xFF10B981),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     } catch (e) {
-      Fluttertoast.showToast(msg: 'Failed to update: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to update: $e'),
+            backgroundColor: const Color(0xFFEF4444),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
     }
   }
 
@@ -246,18 +288,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         CircleAvatar(
                           radius: 60,
                           backgroundColor: isDarkMode
-                              ? const Color(0xFFB0C4DE).withOpacity(0.2)
-                              : const Color(0xFF415A77).withOpacity(0.2),
-                          backgroundImage: _imagePath != null &&
-                                  File(_imagePath!).existsSync()
+                              ? const Color(0xFFB0C4DE).withValues(alpha: 0.2)
+                              : const Color(0xFF415A77).withValues(alpha: 0.2),
+                          backgroundImage: _imagePathExists
                               ? FileImage(File(_imagePath!))
                               : profileImageUrl != null
                                   ? NetworkImage(profileImageUrl)
                                       as ImageProvider
                                   : null,
-                          child: (_imagePath == null ||
-                                      !File(_imagePath!).existsSync()) &&
-                                  profileImageUrl == null
+                          child: (!_imagePathExists) && profileImageUrl == null
                               ? Icon(
                                   Icons.person,
                                   size: 80,
@@ -281,7 +320,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 shape: BoxShape.circle,
                                 boxShadow: [
                                   BoxShadow(
-                                    color: Colors.black.withOpacity(0.3),
+                                    color: Colors.black.withValues(alpha: 0.3),
                                     blurRadius: 5,
                                   ),
                                 ],
@@ -359,9 +398,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                         : Colors.black38),
                               ),
                               style: TextStyle(
-                                  color: isDarkMode
-                                      ? Colors.white
-                                      : Colors.black),
+                                  color:
+                                      isDarkMode ? Colors.white : Colors.black),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -376,17 +414,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                         : Colors.black38),
                               ),
                               style: TextStyle(
-                                  color: isDarkMode
-                                      ? Colors.white
-                                      : Colors.black),
+                                  color:
+                                      isDarkMode ? Colors.white : Colors.black),
                             ),
                           ),
                           IconButton(
-                            icon:
-                                const Icon(Icons.check, color: Colors.green),
+                            icon: const Icon(Icons.check, color: Colors.green),
                             onPressed: () async {
-                              await _saveField('firstName',
-                                  _firstNameController.text);
+                              await _saveField(
+                                  'firstName', _firstNameController.text);
                               await _saveField(
                                   'lastName', _lastNameController.text);
                               setState(() => _editingName = false);
@@ -426,12 +462,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 _selectedCountryCode = '+1';
                                 _phoneController.text = phone.substring(2);
                               } else {
-                                _selectedCountryCode = '+91'; // default fallback
-                                _phoneController.text = phone.replaceAll(RegExp(r'^\+\d+\s?'), '');
+                                _selectedCountryCode =
+                                    '+91'; // default fallback
+                                _phoneController.text =
+                                    phone.replaceAll(RegExp(r'^\+\d+\s?'), '');
                               }
                             } else {
                               _selectedCountryCode = '+91';
-                              _phoneController.text = phone == 'N/A' ? '' : phone;
+                              _phoneController.text =
+                                  phone == 'N/A' ? '' : phone;
                             }
                           }
                         });
@@ -441,11 +480,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           Expanded(
                             child: IntlPhoneField(
                               controller: _phoneController,
-                              style: TextStyle( color: isDarkMode ? Colors.white : Colors.black ),
+                              style: TextStyle(
+                                  color:
+                                      isDarkMode ? Colors.white : Colors.black),
                               decoration: InputDecoration(
                                 hintText: 'Phone Number',
                                 hintStyle: TextStyle(
-                                  color: isDarkMode ? Colors.white38 : Colors.black38,
+                                  color: isDarkMode
+                                      ? Colors.white38
+                                      : Colors.black38,
                                 ),
                               ),
                               initialCountryCode: 'IN', // Default to India
@@ -459,21 +502,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   return 'Please enter your phone number';
                                 }
                                 // Validate length based on country code
-                                if (_selectedCountryCode == '+91' && phone.number.length != 10) {
+                                if (_selectedCountryCode == '+91' &&
+                                    phone.number.length != 10) {
                                   return 'Must be 10 digits';
                                 }
-                                if (_selectedCountryCode == '+1' && phone.number.length != 10) {
+                                if (_selectedCountryCode == '+1' &&
+                                    phone.number.length != 10) {
                                   return 'Must be 10 digits';
                                 }
                                 return null;
                               },
-                              autovalidateMode: AutovalidateMode.onUserInteraction,
+                              autovalidateMode:
+                                  AutovalidateMode.onUserInteraction,
                             ),
                           ),
                           IconButton(
                             icon: const Icon(Icons.check, color: Colors.green),
                             onPressed: () async {
-                              final fullPhone = '$_selectedCountryCode${_phoneController.text.trim()}';
+                              final fullPhone =
+                                  '$_selectedCountryCode${_phoneController.text.trim()}';
                               await _saveField('phone', fullPhone);
                               setState(() => _editingPhone = false);
                             },
@@ -503,11 +550,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
       decoration: BoxDecoration(
         color: isDarkMode
             ? const Color(0xFF2A3A5A)
-            : const Color(0xFFFFFFFF).withOpacity(0.9),
-        borderRadius: BorderRadius.circular(10),
+            : const Color(0xFFFFFFFF).withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(isDarkMode ? 0.3 : 0.1),
+            color: Colors.black.withValues(alpha: isDarkMode ? 0.3 : 0.1),
             blurRadius: 10,
             offset: const Offset(0, 5),
           ),
@@ -517,9 +564,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         children: [
           Icon(
             icon,
-            color: isDarkMode
-                ? const Color(0xFFB0C4DE)
-                : const Color(0xFF415A77),
+            color:
+                isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF415A77),
             size: 28,
           ),
           const SizedBox(width: 16),
@@ -567,11 +613,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
       decoration: BoxDecoration(
         color: isDarkMode
             ? const Color(0xFF2A3A5A)
-            : const Color(0xFFFFFFFF).withOpacity(0.9),
-        borderRadius: BorderRadius.circular(10),
+            : const Color(0xFFFFFFFF).withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(isDarkMode ? 0.3 : 0.1),
+            color: Colors.black.withValues(alpha: isDarkMode ? 0.3 : 0.1),
             blurRadius: 10,
             offset: const Offset(0, 5),
           ),

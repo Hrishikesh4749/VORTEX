@@ -16,7 +16,7 @@ class StudentDetailsPage extends StatefulWidget {
   });
 
   @override
-  _StudentDetailsPageState createState() => _StudentDetailsPageState();
+  State<StudentDetailsPage> createState() => _StudentDetailsPageState();
 }
 
 class _StudentDetailsPageState extends State<StudentDetailsPage> {
@@ -86,7 +86,9 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
       });
 
       // Create document placeholders for each document type
-      final documentTypes = AppConstants.documentTypes.map((type) => type.toLowerCase().replaceAll(' ', '_')).toList();
+      final documentTypes = AppConstants.documentTypes
+          .map((type) => type.toLowerCase().replaceAll(' ', '_'))
+          .toList();
 
       for (var docType in documentTypes) {
         await FirebaseFirestore.instance
@@ -110,7 +112,7 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
           backgroundColor: Colors.green,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
       );
@@ -125,19 +127,20 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
         ),
       );
     } catch (e) {
+      if (!mounted) return; // FIX: guard context use after async gap
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text("Error: ${e.toString()}"),
           backgroundColor: Colors.red,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
       );
     }
 
-    setState(() => _isLoading = false);
+    if (mounted) setState(() => _isLoading = false);
   }
 
   @override
@@ -145,20 +148,34 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
     final isDarkMode = Theme.of(context).brightness == Brightness.dark;
     return Scaffold(
       appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: const Text(
+          'Your Details',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+        ),
+        centerTitle: true,
         backgroundColor: Colors.transparent,
         elevation: 0,
+        flexibleSpace: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [Color(0xFF415A77), Color(0xFF1B263B)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+        ),
         actions: [
           IconButton(
             icon: Icon(
               isDarkMode ? Icons.nightlight_round : Icons.wb_sunny,
-              color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+              color: Colors.white,
             ),
-            tooltip: "Toggle Theme",
+            tooltip: 'Toggle Theme',
             onPressed: widget.toggleDarkMode,
           ),
         ],
       ),
-      extendBodyBehindAppBar: true,
       body: Container(
         decoration: BoxDecoration(
           gradient: LinearGradient(
@@ -181,7 +198,8 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
                     Text(
                       'VORTEX',
                       style: TextStyle(
-                        color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+                        color:
+                            isDarkMode ? Colors.white : const Color(0xFF1B263B),
                         fontWeight: FontWeight.bold,
                         fontSize: 42,
                         letterSpacing: 2.0,
@@ -193,13 +211,13 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
                     // Container for the form
                     Container(
                       decoration: BoxDecoration(
-                        color: isDarkMode 
-                            ? const Color(0xFF2A3A5A).withOpacity(0.9) 
-                            : const Color(0xFFFFFFFF).withOpacity(0.9),
-                        borderRadius: BorderRadius.circular(10),
+                        color: isDarkMode
+                            ? const Color(0xFF2A3A5A)
+                            : const Color(0xFFFFFFFF),
+                        borderRadius: BorderRadius.circular(12),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withOpacity(0.1),
+                            color: Colors.black.withValues(alpha: 0.1),
                             blurRadius: 10,
                             offset: const Offset(0, 5),
                           ),
@@ -212,7 +230,9 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
                           Text(
                             'Student Details',
                             style: TextStyle(
-                              color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+                              color: isDarkMode
+                                  ? Colors.white
+                                  : const Color(0xFF1B263B),
                               fontSize: 28,
                               fontWeight: FontWeight.bold,
                             ),
@@ -229,15 +249,21 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
                                 TextFormField(
                                   controller: _nameController,
                                   style: TextStyle(
-                                    color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+                                    color: isDarkMode
+                                        ? Colors.white
+                                        : const Color(0xFF1B263B),
                                   ),
                                   decoration: InputDecoration(
                                     hintText: 'First Name',
                                     hintStyle: TextStyle(
-                                      color: isDarkMode ? Colors.white54 : const Color(0xFF6B7280),
+                                      color: isDarkMode
+                                          ? Colors.white54
+                                          : const Color(0xFF6B7280),
                                     ),
                                     filled: true,
-                                    fillColor: isDarkMode ? const Color(0xFF1B263B) : const Color(0xFFF1F5F9),
+                                    fillColor: isDarkMode
+                                        ? const Color(0xFF3B4A6B)
+                                        : const Color(0xFFF1F5F9),
                                     border: const OutlineInputBorder(
                                       borderRadius: BorderRadius.all(
                                         Radius.circular(8),
@@ -275,15 +301,21 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
                                 TextFormField(
                                   controller: _lastNameController,
                                   style: TextStyle(
-                                    color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+                                    color: isDarkMode
+                                        ? Colors.white
+                                        : const Color(0xFF1B263B),
                                   ),
                                   decoration: InputDecoration(
                                     hintText: 'Last Name',
                                     hintStyle: TextStyle(
-                                      color: isDarkMode ? Colors.white54 : const Color(0xFF6B7280),
+                                      color: isDarkMode
+                                          ? Colors.white54
+                                          : const Color(0xFF6B7280),
                                     ),
                                     filled: true,
-                                    fillColor: isDarkMode ? const Color(0xFF1B263B) : const Color(0xFFF1F5F9),
+                                    fillColor: isDarkMode
+                                        ? const Color(0xFF3B4A6B)
+                                        : const Color(0xFFF1F5F9),
                                     border: const OutlineInputBorder(
                                       borderRadius: BorderRadius.all(
                                         Radius.circular(8),
@@ -321,15 +353,21 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
                                 TextFormField(
                                   controller: _emailController,
                                   style: TextStyle(
-                                    color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+                                    color: isDarkMode
+                                        ? Colors.white
+                                        : const Color(0xFF1B263B),
                                   ),
                                   decoration: InputDecoration(
                                     hintText: 'Email',
                                     hintStyle: TextStyle(
-                                      color: isDarkMode ? Colors.white54 : const Color(0xFF6B7280),
+                                      color: isDarkMode
+                                          ? Colors.white54
+                                          : const Color(0xFF6B7280),
                                     ),
                                     filled: true,
-                                    fillColor: isDarkMode ? const Color(0xFF1B263B) : const Color(0xFFF1F5F9),
+                                    fillColor: isDarkMode
+                                        ? const Color(0xFF3B4A6B)
+                                        : const Color(0xFFF1F5F9),
                                     border: const OutlineInputBorder(
                                       borderRadius: BorderRadius.all(
                                         Radius.circular(8),
@@ -362,18 +400,26 @@ class _StudentDetailsPageState extends State<StudentDetailsPage> {
                                 IntlPhoneField(
                                   controller: _phoneController,
                                   style: TextStyle(
-                                    color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+                                    color: isDarkMode
+                                        ? Colors.white
+                                        : const Color(0xFF1B263B),
                                   ),
                                   dropdownTextStyle: TextStyle(
-                                    color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
+                                    color: isDarkMode
+                                        ? Colors.white
+                                        : const Color(0xFF1B263B),
                                   ),
                                   decoration: InputDecoration(
                                     hintText: 'Phone Number',
                                     hintStyle: TextStyle(
-                                      color: isDarkMode ? Colors.white54 : const Color(0xFF6B7280),
+                                      color: isDarkMode
+                                          ? Colors.white54
+                                          : const Color(0xFF6B7280),
                                     ),
                                     filled: true,
-                                    fillColor: isDarkMode ? const Color(0xFF1B263B) : const Color(0xFFF1F5F9),
+                                    fillColor: isDarkMode
+                                        ? const Color(0xFF3B4A6B)
+                                        : const Color(0xFFF1F5F9),
                                     border: const OutlineInputBorder(
                                       borderRadius: BorderRadius.all(
                                         Radius.circular(8),

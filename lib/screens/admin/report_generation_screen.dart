@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 /// Admin report screen with live stats and per-document submission breakdown.
-class ReportGenerationScreen extends StatelessWidget {
+class ReportGenerationScreen extends StatefulWidget {
   final VoidCallback toggleDarkMode;
   final bool isDarkMode;
 
@@ -12,12 +12,20 @@ class ReportGenerationScreen extends StatelessWidget {
     required this.isDarkMode,
   });
 
+  @override
+  State<ReportGenerationScreen> createState() => _ReportGenerationScreenState();
+}
+
+class _ReportGenerationScreenState extends State<ReportGenerationScreen> {
   static const _documentTypes = [
     'Aadhar Card',
     'Voter ID',
     '10th Marksheet',
     '12th Marksheet',
   ];
+
+  // Key used to force FutureBuilder to re-fetch on refresh.
+  int _refreshKey = 0;
 
   Future<Map<String, Map<String, int>>> _fetchStats() async {
     final students =
@@ -46,8 +54,7 @@ class ReportGenerationScreen extends StatelessWidget {
               .get();
           if (uploads.docs.isNotEmpty) {
             final status = uploads.docs.first['status'] ?? 'Pending';
-            counts[docType]![status] =
-                (counts[docType]![status] ?? 0) + 1;
+            counts[docType]![status] = (counts[docType]![status] ?? 0) + 1;
           } else {
             counts[docType]!['Not Submitted'] =
                 (counts[docType]!['Not Submitted'] ?? 0) + 1;
@@ -84,11 +91,16 @@ class ReportGenerationScreen extends StatelessWidget {
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.refresh, color: Colors.white),
+            tooltip: 'Refresh stats',
+            onPressed: () => setState(() => _refreshKey++),
+          ),
+          IconButton(
             icon: Icon(
               isDarkMode ? Icons.nightlight_round : Icons.wb_sunny,
               color: Colors.white,
             ),
-            onPressed: toggleDarkMode,
+            onPressed: widget.toggleDarkMode,
           ),
         ],
       ),
@@ -103,6 +115,8 @@ class ReportGenerationScreen extends StatelessWidget {
           ),
         ),
         child: FutureBuilder<Map<String, Map<String, int>>>(
+          // _refreshKey changes force a new fetch when the refresh button is tapped.
+          key: ValueKey(_refreshKey),
           future: _fetchStats(),
           builder: (ctx, snap) {
             if (snap.connectionState == ConnectionState.waiting) {
@@ -120,9 +134,7 @@ class ReportGenerationScreen extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.bold,
-                    color: isDarkMode
-                        ? Colors.white
-                        : const Color(0xFF1B263B),
+                    color: isDarkMode ? Colors.white : const Color(0xFF1B263B),
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -148,13 +160,12 @@ class ReportGenerationScreen extends StatelessWidget {
                     margin: const EdgeInsets.only(bottom: 16),
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
-                      color: isDarkMode
-                          ? const Color(0xFF2A3A5A)
-                          : Colors.white,
+                      color:
+                          isDarkMode ? const Color(0xFF2A3A5A) : Colors.white,
                       borderRadius: BorderRadius.circular(12),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(0.08),
+                          color: Colors.black.withValues(alpha: 0.08),
                           blurRadius: 8,
                           offset: const Offset(0, 3),
                         ),
@@ -188,7 +199,7 @@ class ReportGenerationScreen extends StatelessWidget {
                             value: total == 0 ? 0 : verified / total,
                             minHeight: 8,
                             backgroundColor: isDarkMode
-                                ? const Color(0xFF415A77).withOpacity(0.2)
+                                ? const Color(0xFF415A77).withValues(alpha: 0.2)
                                 : const Color(0xFFE5E7EB),
                             valueColor: const AlwaysStoppedAnimation<Color>(
                               Color(0xFF10B981),
@@ -205,15 +216,14 @@ class ReportGenerationScreen extends StatelessWidget {
                                 const Color(0xFFF59E0B)),
                             _statChip('Rejected', c['Rejected'] ?? 0,
                                 const Color(0xFFEF4444)),
-                            _statChip('Not Submitted',
-                                c['Not Submitted'] ?? 0,
+                            _statChip('Not Submitted', c['Not Submitted'] ?? 0,
                                 const Color(0xFF6B7280)),
                           ],
                         ),
                       ],
                     ),
                   );
-                }).toList(),
+                }),
               ],
             );
           },
@@ -223,6 +233,7 @@ class ReportGenerationScreen extends StatelessWidget {
   }
 
   Widget _statChip(String label, int count, Color color) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Column(
       children: [
         Text(
@@ -237,9 +248,7 @@ class ReportGenerationScreen extends StatelessWidget {
           label,
           style: TextStyle(
             fontSize: 11,
-            color: isDarkMode
-                ? const Color(0xFFB0C4DE)
-                : const Color(0xFF6B7280),
+            color: isDark ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
           ),
           textAlign: TextAlign.center,
         ),

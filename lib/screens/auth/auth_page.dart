@@ -13,10 +13,11 @@ class AuthPage extends StatefulWidget {
   });
 
   @override
-  _AuthPageState createState() => _AuthPageState();
+  State<AuthPage> createState() => _AuthPageState();
 }
 
-class _AuthPageState extends State<AuthPage> with SingleTickerProviderStateMixin {
+class _AuthPageState extends State<AuthPage>
+    with SingleTickerProviderStateMixin {
   bool isSignIn = true;
   late TabController _tabController;
 

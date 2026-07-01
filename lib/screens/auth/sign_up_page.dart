@@ -19,7 +19,7 @@ class SignUpPage extends StatefulWidget {
   });
 
   @override
-  _SignUpPageState createState() => _SignUpPageState();
+  State<SignUpPage> createState() => _SignUpPageState();
 }
 
 class _SignUpPageState extends State<SignUpPage> {
@@ -60,11 +60,11 @@ class _SignUpPageState extends State<SignUpPage> {
     setState(() => _isLoading = true);
 
     try {
-      final userCredential = await FirebaseAuth.instance
-          .createUserWithEmailAndPassword(
-            email: _emailController.text.trim(),
-            password: _passwordController.text.trim(),
-          );
+      final userCredential =
+          await FirebaseAuth.instance.createUserWithEmailAndPassword(
+        email: _emailController.text.trim(),
+        password: _passwordController.text.trim(),
+      );
 
       // Determine role based on email domain
       String role = 'student';
@@ -77,10 +77,10 @@ class _SignUpPageState extends State<SignUpPage> {
           .collection('users')
           .doc(userCredential.user!.uid)
           .set({
-            'email': _emailController.text.trim(),
-            'createdAt': Timestamp.now(),
-            'role': role,
-          });
+        'email': _emailController.text.trim(),
+        'createdAt': Timestamp.now(),
+        'role': role,
+      });
 
       // Store user data in 'students' collection (if not admin)
       if (role != 'admin') {
@@ -88,12 +88,13 @@ class _SignUpPageState extends State<SignUpPage> {
             .collection('students')
             .doc(userCredential.user!.uid)
             .set({
-              'email': _emailController.text.trim(),
-              'role': role,
-              'createdAt': Timestamp.now(),
-            });
+          'email': _emailController.text.trim(),
+          'role': role,
+          'createdAt': Timestamp.now(),
+        });
       }
 
+      if (!mounted) return; // FIX: guard context use after async gap
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text("Sign Up Successful"),
@@ -105,14 +106,14 @@ class _SignUpPageState extends State<SignUpPage> {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder:
-              (context) => AuthPage(
-                toggleDarkMode: widget.toggleDarkMode,
-                isDarkMode: widget.isDarkMode,
-              ),
+          builder: (context) => AuthPage(
+            toggleDarkMode: widget.toggleDarkMode,
+            isDarkMode: widget.isDarkMode,
+          ),
         ),
       );
     } catch (e) {
+      if (!mounted) return; // FIX: guard context use after async gap
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text("Error: ${e.toString()}"),
@@ -121,7 +122,7 @@ class _SignUpPageState extends State<SignUpPage> {
       );
     }
 
-    setState(() => _isLoading = false);
+    if (mounted) setState(() => _isLoading = false);
   }
 
   @override
@@ -143,6 +144,7 @@ class _SignUpPageState extends State<SignUpPage> {
       onToggle: widget.onToggle,
       isSignIn: false,
       tabController: widget.tabController,
+      isDarkMode: widget.isDarkMode,
     );
   }
 

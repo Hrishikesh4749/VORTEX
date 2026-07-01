@@ -22,7 +22,7 @@ class SignInPage extends StatefulWidget {
   });
 
   @override
-  _SignInPageState createState() => _SignInPageState();
+  State<SignInPage> createState() => _SignInPageState();
 }
 
 class _SignInPageState extends State<SignInPage> {
@@ -38,11 +38,11 @@ class _SignInPageState extends State<SignInPage> {
     setState(() => _isLoading = true);
 
     try {
-      final userCredential = await FirebaseAuth.instance
-          .signInWithEmailAndPassword(
-            email: _emailController.text.trim(),
-            password: _passwordController.text.trim(),
-          );
+      final userCredential =
+          await FirebaseAuth.instance.signInWithEmailAndPassword(
+        email: _emailController.text.trim(),
+        password: _passwordController.text.trim(),
+      );
       if (!mounted) return; // FIX: mounted check after async
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -52,11 +52,10 @@ class _SignInPageState extends State<SignInPage> {
       );
 
       // Check user role and navigate accordingly
-      final userDoc =
-          await FirebaseFirestore.instance
-              .collection('users')
-              .doc(userCredential.user!.uid)
-              .get();
+      final userDoc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(userCredential.user!.uid)
+          .get();
       if (!mounted) return; // FIX: mounted check after Firestore fetch
       final role = userDoc.exists ? userDoc.data()!['role'] : 'student';
 
@@ -72,15 +71,15 @@ class _SignInPageState extends State<SignInPage> {
         );
       } else {
         // Check if user has submitted details (first sign-in check)
-        final studentDoc =
-            await FirebaseFirestore.instance
-                .collection('students')
-                .doc(userCredential.user!.uid)
-                .get();
-        final hasSubmittedDetails = studentDoc.exists && studentDoc.data()!.containsKey('firstName');
+        final studentDoc = await FirebaseFirestore.instance
+            .collection('students')
+            .doc(userCredential.user!.uid)
+            .get();
+        final hasSubmittedDetails =
+            studentDoc.exists && studentDoc.data()!.containsKey('firstName');
 
         if (!hasSubmittedDetails) {
-          // First sign-in after sign-up, redirect to StudentDetailsPage
+          if (!mounted) return;
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(
@@ -91,7 +90,7 @@ class _SignInPageState extends State<SignInPage> {
             ),
           );
         } else {
-          // Subsequent sign-ins, redirect to StudentDashboard
+          if (!mounted) return;
           Navigator.pushReplacement(
             context,
             MaterialPageRoute(
@@ -124,8 +123,8 @@ class _SignInPageState extends State<SignInPage> {
       emailController: _emailController,
       passwordController: _passwordController,
       obscurePassword: _obscurePassword,
-      togglePasswordVisibility:
-          () => setState(() => _obscurePassword = !_obscurePassword),
+      togglePasswordVisibility: () =>
+          setState(() => _obscurePassword = !_obscurePassword),
       isLoading: _isLoading,
       onSubmit: _signIn,
       buttonText: "Sign In",
@@ -133,6 +132,7 @@ class _SignInPageState extends State<SignInPage> {
       onToggle: widget.onToggle,
       isSignIn: true,
       tabController: widget.tabController,
+      isDarkMode: widget.isDarkMode,
       onForgotPassword: () {
         Navigator.push(
           context,

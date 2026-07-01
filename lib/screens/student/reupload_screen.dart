@@ -41,59 +41,43 @@ class _ReuploadScreenState extends State<ReuploadScreen> {
     }
 
     try {
-      final doc = await FirebaseFirestore.instance
+      final docKey = widget.documentType.toLowerCase().replaceAll(' ', '_');
+
+      // FIX: read the values that were actually entered/persisted for this
+      // document (stored by UploadDocumentScreen) instead of guessing from
+      // the student root doc with keys the forms never wrote.
+      final docSnap = await FirebaseFirestore.instance
           .collection('students')
           .doc(user.uid)
+          .collection('documents')
+          .doc(docKey)
           .get();
-
-      if (!doc.exists) {
-        setState(() => _isLoading = false);
-        return;
-      }
-
-      final data = doc.data()!;
-      final String fullName =
-          '${data['firstName'] ?? ''} ${data['lastName'] ?? ''}'.trim();
 
       Map<String, String> expected = {};
       List<String> essential = [];
 
-      switch (widget.documentType) {
-        case 'Aadhar Card':
-          expected = {
-            'name': fullName,
-            'aadharNumber': data['aadharNumber'] ?? '',
-            'dob': data['dob'] ?? '',
-          };
-          essential = ['aadharNumber'];
-          break;
-        case 'Voter ID':
-          expected = {
-            'name': fullName,
-            'voterId': data['voterId'] ?? '',
-            'dob': data['dob'] ?? '',
-          };
-          essential = ['voterId'];
-          break;
-        case '10th Marksheet':
-          expected = {
-            'name': fullName,
-            'schoolName': data['schoolName'] ?? '',
-            'board': data['board10'] ?? '',
-            'percentage': data['percentage10'] ?? '',
-          };
-          essential = ['percentage'];
-          break;
-        case '12th Marksheet':
-          expected = {
-            'name': fullName,
-            'board': data['board12'] ?? '',
-            'percentage': data['percentage12'] ?? '',
-          };
-          essential = ['percentage'];
-          break;
-        default:
-          expected = {'name': fullName};
+      final data = docSnap.data();
+      if (data != null && data['expectedValues'] is Map) {
+        expected = (data['expectedValues'] as Map).map(
+          (k, v) => MapEntry(k.toString(), v?.toString() ?? ''),
+        );
+        if (data['essentialFields'] is List) {
+          essential = (data['essentialFields'] as List)
+              .map((e) => e.toString())
+              .toList();
+        }
+      }
+
+      // Fallback: at least prefill the name from the profile.
+      if (expected.isEmpty) {
+        final studentSnap = await FirebaseFirestore.instance
+            .collection('students')
+            .doc(user.uid)
+            .get();
+        final s = studentSnap.data() ?? {};
+        final fullName =
+            '${s['firstName'] ?? ''} ${s['lastName'] ?? ''}'.trim();
+        expected = {'name': fullName};
       }
 
       setState(() {
@@ -205,8 +189,9 @@ class _ReuploadScreenState extends State<ReuploadScreen> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 32, vertical: 14),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.circular(12),
                           ),
+                          elevation: 2,
                         ),
                       ),
                       const SizedBox(height: 12),

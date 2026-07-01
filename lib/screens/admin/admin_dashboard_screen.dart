@@ -1,13 +1,16 @@
-
-
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'admin_notifications_screen.dart';
 import 'admin_trash_screen.dart';
+import 'document_management_screen.dart';
+import 'report_generation_screen.dart';
+import 'settings_screen.dart';
 import 'submission_popup.dart';
 import '/screens/auth/auth_page.dart';
 import '/utils/app_constants.dart';
+import '/utils/document_validators.dart';
 
 class Submission {
   final String id;
@@ -62,7 +65,7 @@ class AdminDashboardScreen extends StatefulWidget {
   });
 
   @override
-  _AdminDashboardScreenState createState() => _AdminDashboardScreenState();
+  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
 }
 
 class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
@@ -75,14 +78,21 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   bool _isRefreshing = false;
   Map<String, List<Submission>> _cachedSubmissions = {};
 
+  // The raw Firestore stream is stored as a field so it is never recreated
+  // when setState() fires (search typing, filter chips, etc.).
+  // Recreating the stream on every build was the root cause of the constant
+  // reload / flashing spinner on the submission list.
+  late final Stream<Map<String, List<Submission>>> _submissionsStream;
+  Timer? _searchDebounce;
+
   final List<String> _documentTypes = AppConstants.documentTypes;
 
   @override
   void initState() {
     super.initState();
-    // FIX: isLoading is now controlled by StreamBuilder connection state
-    // rather than an arbitrary 1-second timer.
     _isLoading = false;
+    // Create the stream once — never recreated on setState.
+    _submissionsStream = _createSubmissionsStream();
   }
 
   void _updateStatus(Submission submission, String newStatus) async {
@@ -102,9 +112,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       // FIX: Read userId from the document's 'userId' field instead of
       // splitting the composite id on '_' (Firebase UIDs can contain '_')
       final userId = submission.details['userId'] as String? ?? '';
-      final docType = submission.documentType
-          .toLowerCase()
-          .replaceAll(' ', '_');
+      final docType =
+          submission.documentType.toLowerCase().replaceAll(' ', '_');
       if (userId.isEmpty) {
         throw Exception('Missing userId in submission data');
       }
@@ -128,20 +137,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             .doc(docType)
             .update({'locked': false});
 
+        // Only one notification on rejection — the actionable 'reupload' type.
+        // (Previously a second generic 'user' type was also sent, resulting in
+        // the student seeing the same event twice with different wording.)
         await FirebaseFirestore.instance
             .collection('notifications')
             .doc(userId)
             .collection('userNotifications')
             .add({
-              'message':
-                  'Your ${submission.documentType} was rejected. Please reupload.',
-              'documentType': submission.documentType,
-              'userId': userId,
-              'userName': submission.name,
-              'timestamp': FieldValue.serverTimestamp(),
-              'type': 'reupload',
-              'isRead': false,
-            });
+          'message':
+              'Your ${submission.documentType} was rejected. Please upload a clearer copy.',
+          'documentType': submission.documentType,
+          'userId': userId,
+          'userName': submission.name,
+          'timestamp': FieldValue.serverTimestamp(),
+          'type': 'reupload',
+          'isRead': false,
+        });
       } else if (newStatus == 'Verified') {
         await FirebaseFirestore.instance
             .collection('students')
@@ -149,21 +161,22 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             .collection('documents')
             .doc(docType)
             .update({'locked': true});
-      }
 
-      await FirebaseFirestore.instance
-          .collection('notifications')
-          .doc(userId)
-          .collection('userNotifications')
-          .add({
-            'message': 'Your ${submission.documentType} has been $newStatus.',
-            'documentType': submission.documentType,
-            'userId': userId,
-            'userName': submission.name,
-            'timestamp': FieldValue.serverTimestamp(),
-            'type': 'user',
-            'isRead': false,
-          });
+        await FirebaseFirestore.instance
+            .collection('notifications')
+            .doc(userId)
+            .collection('userNotifications')
+            .add({
+          'message':
+              'Your ${submission.documentType} has been verified successfully.',
+          'documentType': submission.documentType,
+          'userId': userId,
+          'userName': submission.name,
+          'timestamp': FieldValue.serverTimestamp(),
+          'type': 'user',
+          'isRead': false,
+        });
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(
@@ -173,80 +186,56 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     }
   }
 
-  Stream<Map<String, List<Submission>>> _getFilteredGroupedSubmissions() {
+  /// Creates the Firestore stream once.  Filtering/searching is applied
+  /// synchronously inside the StreamBuilder builder so setState never
+  /// recreates the subscription.
+  Stream<Map<String, List<Submission>>> _createSubmissionsStream() {
     return FirebaseFirestore.instance
         .collectionGroup('uploads')
         .orderBy('submittedAt', descending: true)
         .limit(100)
         .snapshots()
         .map((snapshot) {
-          final Map<String, List<Submission>> grouped = {};
+      final Map<String, List<Submission>> grouped = {};
 
-          for (var docSnapshot in snapshot.docs) {
-            final docData = docSnapshot.data();
-            final docId = docSnapshot.id;
-            
-            // Extract userId from the document reference path
-            // Path: students/{userId}/documents/{docType}/uploads/{uploadId}
-            final pathSegments = docSnapshot.reference.path.split('/');
-            final userId = pathSegments.length > 1 ? pathSegments[1] : '';
-            
-            // Allow docData to provide name and documentType, otherwise fallback.
-            // A more robust implementation would fetch user documents lazily or cache them,
-            // but for immediate N+1 relief we use details provided in the upload or the path.
-            final userName = docData['studentName'] ?? docData['name'] ?? 'Student ($userId)';
-            final docTypeKey = pathSegments.length > 3 ? pathSegments[3] : '';
-            final documentType = docData['documentType'] ?? 
-                docTypeKey.replaceAll('_', ' ').replaceFirstMapped(
-                  RegExp(r'^\w'), (match) => match.group(0)!.toUpperCase()
-                );
+      for (var docSnapshot in snapshot.docs) {
+        final docData = docSnapshot.data();
+        final docId = docSnapshot.id;
 
-            final submission = Submission.fromMap({
-              ...docData,
-              'name': userName,
-              'documentType': documentType,
-              'userId': userId,
-            }, docId);
+        final pathSegments = docSnapshot.reference.path.split('/');
+        final userId = pathSegments.length > 1 ? pathSegments[1] : '';
+        final docTypeKey = pathSegments.length > 3 ? pathSegments[3] : '';
 
-            if (!grouped.containsKey(userName)) {
-              grouped[userName] = [];
-            }
+        final userName =
+            docData['studentName'] ?? docData['name'] ?? 'Student ($userId)';
+        final documentType = docData['documentType'] ??
+            docTypeKey.replaceAll('_', ' ').replaceFirstMapped(
+                RegExp(r'^\w'), (m) => m.group(0)!.toUpperCase());
 
-            // Only add if we haven't already processed a newer submission for this document type
-            bool typeExists = grouped[userName]!.any((s) => s.documentType == documentType);
-            if (!typeExists) {
-              grouped[userName]!.add(submission);
-            }
-          }
+        final submission = Submission.fromMap({
+          ...docData,
+          'name': userName,
+          'documentType': documentType,
+          'userId': userId,
+        }, docId);
 
-          _cachedSubmissions = grouped;
-          return grouped;
-        });
+        grouped.putIfAbsent(userName, () => []);
+        if (!grouped[userName]!.any((s) => s.documentType == documentType)) {
+          grouped[userName]!.add(submission);
+        }
+      }
+
+      _cachedSubmissions = grouped;
+      return grouped;
+    });
   }
 
   Future<void> _refreshData() async {
-    setState(() {
-      _isRefreshing = true;
-    });
-
-    try {
-      final grouped = await _getFilteredGroupedSubmissions().first;
-      if (mounted) {
-        setState(() {
-          _cachedSubmissions = grouped;
-          _isRefreshing = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isRefreshing = false;
-        });
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error refreshing data: $e')));
-      }
-    }
+    // The stream keeps _cachedSubmissions up to date automatically.
+    // A brief visual refresh indicator is all that's needed.
+    setState(() => _isRefreshing = true);
+    await Future.delayed(const Duration(milliseconds: 600));
+    if (mounted) setState(() => _isRefreshing = false);
   }
 
   Stream<int> _getUnreadNotificationsCount() {
@@ -262,6 +251,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     super.dispose();
   }
 
@@ -293,182 +283,168 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       child: SingleChildScrollView(
                         physics: const AlwaysScrollableScrollPhysics(),
                         child: Padding(
-                        padding: const EdgeInsets.all(24.0),
-                        child: StreamBuilder<Map<String, List<Submission>>>(
-                          stream: _getFilteredGroupedSubmissions(),
-                          builder: (context, snapshot) {
-                            final groupedList =
-                                snapshot.hasData
-                                    ? snapshot.data!
-                                    : _cachedSubmissions.isNotEmpty
-                                    ? _cachedSubmissions
-                                    : null;
+                          padding: const EdgeInsets.all(24.0),
+                          child: StreamBuilder<Map<String, List<Submission>>>(
+                            stream: _submissionsStream,
+                            builder: (context, snapshot) {
+                              final groupedList = snapshot.hasData
+                                  ? snapshot.data!
+                                  : _cachedSubmissions.isNotEmpty
+                                      ? _cachedSubmissions
+                                      : null;
 
-                            if (snapshot.connectionState ==
-                                    ConnectionState.waiting &&
-                                groupedList == null) {
-                              return const Center(
-                                child: CircularProgressIndicator(),
-                              );
-                            }
+                              if (snapshot.connectionState ==
+                                      ConnectionState.waiting &&
+                                  groupedList == null) {
+                                return const Center(
+                                  child: CircularProgressIndicator(),
+                                );
+                              }
 
-                            if (snapshot.hasError) {
-                              return Center(
-                                child: Text(
-                                  'Error: ${snapshot.error}',
-                                  style: TextStyle(
-                                    color: isDarkMode
-                                        ? const Color(0xFFB0C4DE)
-                                        : const Color(0xFF6B7280),
-                                  ),
-                                ),
-                              );
-                            }
-
-                            if (groupedList == null || groupedList.isEmpty) {
-                              return Padding(
-                                padding: const EdgeInsets.only(top: 80),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      Icons.inbox_outlined,
-                                      size: 80,
+                              if (snapshot.hasError) {
+                                return Center(
+                                  child: Text(
+                                    'Error: ${snapshot.error}',
+                                    style: TextStyle(
                                       color: isDarkMode
                                           ? const Color(0xFFB0C4DE)
-                                              .withOpacity(0.4)
-                                          : const Color(0xFF415A77)
-                                              .withOpacity(0.3),
+                                          : const Color(0xFF6B7280),
                                     ),
-                                    const SizedBox(height: 16),
-                                    Text(
-                                      'No submissions yet',
-                                      style: TextStyle(
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.bold,
-                                        color: isDarkMode
-                                            ? const Color(0xFFFFFFFF)
-                                            : const Color(0xFF1B263B),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      'Student document uploads will\nappear here for review.',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
+                                  ),
+                                );
+                              }
+
+                              if (groupedList == null || groupedList.isEmpty) {
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 80),
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.inbox_outlined,
+                                        size: 80,
                                         color: isDarkMode
                                             ? const Color(0xFFB0C4DE)
-                                            : const Color(0xFF6B7280),
+                                                .withValues(alpha: 0.4)
+                                            : const Color(0xFF415A77)
+                                                .withValues(alpha: 0.3),
                                       ),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            }
-
-                            var finalGroupedList = groupedList;
-                            
-                            // Apply Search Filter
-                            if (_searchQuery.isNotEmpty) {
-                              final query = _searchQuery.toLowerCase();
-                              final Map<String, List<Submission>> searchedList = {};
-                              
-                              finalGroupedList.forEach((userName, submissions) {
-                                // Check if user name matches
-                                bool matchesName = userName.toLowerCase().contains(query);
-                                
-                                // Or if any document type matches
-                                bool matchesDoc = submissions.any((s) => s.documentType.toLowerCase().contains(query));
-                                
-                                if (matchesName || matchesDoc) {
-                                  searchedList[userName] = submissions;
-                                }
-                              });
-                              
-                              finalGroupedList = searchedList;
-                            }
-
-                            // Apply Status Filter
-                            if (_statusFilter != 'All') {
-                              final Map<String, List<Submission>> statusFilteredList = {};
-                              
-                              finalGroupedList.forEach((userName, submissions) {
-                                final filtered = submissions.where((s) => s.status == _statusFilter).toList();
-                                if (filtered.isNotEmpty) {
-                                  statusFilteredList[userName] = filtered;
-                                }
-                              });
-                              
-                              finalGroupedList = statusFilteredList;
-                            }
-
-                            final total = finalGroupedList.values.fold(
-                              0,
-                              (sum, list) => sum + list.length,
-                            );
-                            final pending = finalGroupedList.values.fold(
-                              0,
-                              (sum, list) =>
-                                  sum +
-                                  list
-                                      .where((s) => s.status == 'Pending')
-                                      .length,
-                            );
-                            final verified = finalGroupedList.values.fold(
-                              0,
-                              (sum, list) =>
-                                  sum +
-                                  list
-                                      .where((s) => s.status == 'Verified')
-                                      .length,
-                            );
-                            final rejected = finalGroupedList.values.fold(
-                              0,
-                              (sum, list) =>
-                                  sum +
-                                  list
-                                      .where((s) => s.status == 'Rejected')
-                                      .length,
-                            );
-
-                            return Column(
-                              children: [
-                                _buildStats(total, pending, verified, rejected),
-                                const SizedBox(height: 16),
-                                _buildSearchBar(),
-                                const SizedBox(height: 16),
-                                FutureBuilder<Widget>(
-                                  future: _buildSubmissionList(finalGroupedList),
-                                  builder: (context, snapshot) {
-                                    if (snapshot.connectionState ==
-                                        ConnectionState.waiting) {
-                                      return const Center(
-                                        child: CircularProgressIndicator(),
-                                      );
-                                    }
-                                    if (snapshot.hasError) {
-                                      return Center(
-                                        child: Text(
-                                          'Error: ${snapshot.error}',
-                                          style: TextStyle(
-                                            color: isDarkMode
-                                                ? const Color(0xFFB0C4DE)
-                                                : const Color(0xFF6B7280),
-                                          ),
+                                      const SizedBox(height: 16),
+                                      Text(
+                                        'No submissions yet',
+                                        style: TextStyle(
+                                          fontSize: 20,
+                                          fontWeight: FontWeight.bold,
+                                          color: isDarkMode
+                                              ? const Color(0xFFFFFFFF)
+                                              : const Color(0xFF1B263B),
                                         ),
-                                      );
-                                    }
-                                    return snapshot.data ??
-                                        const SizedBox.shrink();
-                                  },
-                                ),
-                              ],
-                            );
-                          },
+                                      ),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'Student document uploads will\nappear here for review.',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(
+                                          color: isDarkMode
+                                              ? const Color(0xFFB0C4DE)
+                                              : const Color(0xFF6B7280),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              }
+
+                              var finalGroupedList = groupedList;
+
+                              // Apply Search Filter
+                              if (_searchQuery.isNotEmpty) {
+                                final query = _searchQuery.toLowerCase();
+                                final Map<String, List<Submission>>
+                                    searchedList = {};
+
+                                finalGroupedList
+                                    .forEach((userName, submissions) {
+                                  // Check if user name matches
+                                  bool matchesName =
+                                      userName.toLowerCase().contains(query);
+
+                                  // Or if any document type matches
+                                  bool matchesDoc = submissions.any((s) => s
+                                      .documentType
+                                      .toLowerCase()
+                                      .contains(query));
+
+                                  if (matchesName || matchesDoc) {
+                                    searchedList[userName] = submissions;
+                                  }
+                                });
+
+                                finalGroupedList = searchedList;
+                              }
+
+                              // Apply Status Filter
+                              if (_statusFilter != 'All') {
+                                final Map<String, List<Submission>>
+                                    statusFilteredList = {};
+
+                                finalGroupedList
+                                    .forEach((userName, submissions) {
+                                  final filtered = submissions
+                                      .where((s) => s.status == _statusFilter)
+                                      .toList();
+                                  if (filtered.isNotEmpty) {
+                                    statusFilteredList[userName] = filtered;
+                                  }
+                                });
+
+                                finalGroupedList = statusFilteredList;
+                              }
+
+                              final total = finalGroupedList.values.fold(
+                                0,
+                                (acc, list) => acc + list.length,
+                              );
+                              final pending = finalGroupedList.values.fold(
+                                0,
+                                (acc, list) =>
+                                    acc +
+                                    list
+                                        .where((s) => s.status == 'Pending')
+                                        .length,
+                              );
+                              final verified = finalGroupedList.values.fold(
+                                0,
+                                (acc, list) =>
+                                    acc +
+                                    list
+                                        .where((s) => s.status == 'Verified')
+                                        .length,
+                              );
+                              final rejected = finalGroupedList.values.fold(
+                                0,
+                                (acc, list) =>
+                                    acc +
+                                    list
+                                        .where((s) => s.status == 'Rejected')
+                                        .length,
+                              );
+
+                              return Column(
+                                children: [
+                                  _buildStats(
+                                      total, pending, verified, rejected),
+                                  const SizedBox(height: 16),
+                                  _buildSearchBar(),
+                                  const SizedBox(height: 16),
+                                  _buildSubmissionList(finalGroupedList),
+                                ],
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
-                  ),
                   ),
                 ],
               ),
@@ -572,8 +548,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder:
-                                  (context) => const AdminNotificationsScreen(),
+                              builder: (context) =>
+                                  const AdminNotificationsScreen(),
                             ),
                           );
                         },
@@ -609,23 +585,55 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
                 onSelected: (value) async {
                   if (value == 'Sign Out') {
+                    // Capture navigator/messenger before the async gap so
+                    // they remain valid after signOut() completes.
+                    final navigator = Navigator.of(context);
+                    final messenger = ScaffoldMessenger.of(context);
                     try {
                       await FirebaseAuth.instance.signOut();
-                      Navigator.pushReplacement(
-                        context,
+                      navigator.pushReplacement(
                         MaterialPageRoute(
-                          builder:
-                              (context) => AuthPage(
-                                toggleDarkMode: widget.toggleDarkMode,
-                                isDarkMode: _isDarkMode,
-                              ),
+                          builder: (context) => AuthPage(
+                            toggleDarkMode: widget.toggleDarkMode,
+                            isDarkMode: _isDarkMode,
+                          ),
                         ),
                       );
                     } catch (e) {
-                      ScaffoldMessenger.of(context).showSnackBar(
+                      messenger.showSnackBar(
                         SnackBar(content: Text('Error signing out: $e')),
                       );
                     }
+                  } else if (value == 'Documents') {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => DocumentManagementScreen(
+                          toggleDarkMode: widget.toggleDarkMode,
+                          isDarkMode: _isDarkMode,
+                        ),
+                      ),
+                    );
+                  } else if (value == 'Reports') {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => ReportGenerationScreen(
+                          toggleDarkMode: widget.toggleDarkMode,
+                          isDarkMode: _isDarkMode,
+                        ),
+                      ),
+                    );
+                  } else if (value == 'Settings') {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (context) => AdminSettingsScreen(
+                          toggleDarkMode: widget.toggleDarkMode,
+                          isDarkMode: _isDarkMode,
+                        ),
+                      ),
+                    );
                   } else if (value == 'Trash') {
                     Navigator.push(
                       context,
@@ -635,23 +643,43 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     );
                   }
                 },
-                itemBuilder:
-                    (BuildContext context) => <PopupMenuEntry<String>>[
-                      const PopupMenuItem<String>(
-                        value: 'Trash',
-                        child: Text(
-                          'Trash',
-                          style: TextStyle(color: Colors.black),
-                        ),
-                      ),
-                      const PopupMenuItem<String>(
-                        value: 'Sign Out',
-                        child: Text(
-                          'Sign Out',
-                          style: TextStyle(color: Colors.red),
-                        ),
-                      ),
-                    ],
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  const PopupMenuItem<String>(
+                    value: 'Documents',
+                    child: Text(
+                      'Document Management',
+                      style: TextStyle(),
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'Reports',
+                    child: Text(
+                      'Reports',
+                      style: TextStyle(),
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'Settings',
+                    child: Text(
+                      'Settings',
+                      style: TextStyle(),
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'Trash',
+                    child: Text(
+                      'Trash',
+                      style: TextStyle(),
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'Sign Out',
+                    child: Text(
+                      'Sign Out',
+                      style: TextStyle(color: Colors.red),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -702,16 +730,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         onSelected: (bool selected) {
           if (selected) onTap();
         },
-        selectedColor: _isDarkMode ? const Color(0xFF415A77) : const Color(0xFF415A77).withOpacity(0.15),
-        backgroundColor: _isDarkMode ? const Color(0xFF2A3A5A) : Colors.transparent,
+        selectedColor: _isDarkMode
+            ? const Color(0xFF415A77)
+            : const Color(0xFF415A77).withValues(alpha: 0.15),
+        backgroundColor:
+            _isDarkMode ? const Color(0xFF2A3A5A) : Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
         showCheckmark: false,
         labelStyle: TextStyle(
           color: isSelected
-              ? (_isDarkMode ? const Color(0xFFFFFFFF) : const Color(0xFF1B263B))
-              : (_isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280)),
+              ? (_isDarkMode
+                  ? const Color(0xFFFFFFFF)
+                  : const Color(0xFF1B263B))
+              : (_isDarkMode
+                  ? const Color(0xFFB0C4DE)
+                  : const Color(0xFF6B7280)),
           fontSize: 14,
           fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
         ),
@@ -722,13 +757,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   Widget _buildStats(int total, int pending, int verified, int rejected) {
     return Container(
       decoration: BoxDecoration(
-        color: _isDarkMode
-            ? const Color(0xFF2A3A5A)
-            : const Color(0xFFF5F7FA),
+        color: _isDarkMode ? const Color(0xFF2A3A5A) : const Color(0xFFF5F7FA),
         borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(_isDarkMode ? 0.3 : 0.1),
+            color: Colors.black.withValues(alpha: _isDarkMode ? 0.3 : 0.1),
             blurRadius: 10,
             offset: const Offset(0, 5),
           ),
@@ -769,7 +802,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           width: 48,
           height: 48,
           decoration: BoxDecoration(
-            color: color.withOpacity(0.15),
+            color: color.withValues(alpha: 0.15),
             shape: BoxShape.circle,
           ),
           child: Center(
@@ -789,9 +822,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
           label,
           style: TextStyle(
             fontSize: 12,
-            color: _isDarkMode
-                ? const Color(0xFFB0C4DE)
-                : const Color(0xFF6B7280),
+            color:
+                _isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
           ),
         ),
       ],
@@ -801,64 +833,59 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
   Widget _buildSearchBar() {
     return TextField(
       onChanged: (value) {
-        setState(() {
-          _searchQuery = value;
+        _searchDebounce?.cancel();
+        _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+          if (mounted) setState(() => _searchQuery = value);
         });
       },
       decoration: InputDecoration(
         hintText: 'Search by name or document',
         hintStyle: TextStyle(
-          color: _isDarkMode
-              ? const Color(0xFFB0C4DE)
-              : const Color(0xFF6B7280),
+          color:
+              _isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
         ),
         prefixIcon: Icon(
           Icons.search,
-          color: _isDarkMode
-              ? const Color(0xFFB0C4DE)
-              : const Color(0xFF6B7280),
+          color:
+              _isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
         ),
         filled: true,
-        fillColor: _isDarkMode
-            ? const Color(0xFF3B4A6B)
-            : const Color(0xFFF5F7FA),
+        fillColor:
+            _isDarkMode ? const Color(0xFF3B4A6B) : const Color(0xFFF5F7FA),
         border: const OutlineInputBorder(
           borderRadius: BorderRadius.all(Radius.circular(12)),
           borderSide: BorderSide.none,
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       ),
       style: TextStyle(
-        color: _isDarkMode
-            ? const Color(0xFFFFFFFF)
-            : const Color(0xFF1B263B),
+        color: _isDarkMode ? const Color(0xFFFFFFFF) : const Color(0xFF1B263B),
       ),
     );
   }
 
-  Future<Widget> _buildSubmissionList(
+  Widget _buildSubmissionList(
     Map<String, List<Submission>> groupedList,
-  ) async {
-    final filteredList =
-        groupedList.entries.where((entry) {
-          final name = entry.key.toLowerCase();
-          final submissions = entry.value;
-          if (_searchQuery.isEmpty) return true;
-          final query = _searchQuery.toLowerCase();
-          return name.contains(query) ||
-              submissions.any(
-                (s) => s.documentType.toLowerCase().contains(query),
-              );
-        }).toList();
+  ) {
+    final filteredList = groupedList.entries.where((entry) {
+      final name = entry.key.toLowerCase();
+      final submissions = entry.value;
+      if (_searchQuery.isEmpty) return true;
+      final query = _searchQuery.toLowerCase();
+      return name.contains(query) ||
+          submissions.any(
+            (s) => s.documentType.toLowerCase().contains(query),
+          );
+    }).toList();
 
     if (filteredList.isEmpty) {
       return Center(
         child: Text(
           'No submissions found.',
           style: TextStyle(
-            color: _isDarkMode
-                ? const Color(0xFFB0C4DE)
-                : const Color(0xFF6B7280),
+            color:
+                _isDarkMode ? const Color(0xFFB0C4DE) : const Color(0xFF6B7280),
           ),
         ),
       );
@@ -870,12 +897,12 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
       itemCount: filteredList.length,
       itemBuilder: (context, index) {
         final name = filteredList[index].key;
-        final submissions =
-            filteredList[index].value
-                .where(
-                  (s) => _statusFilter == 'All' || s.status == _statusFilter,
-                )
-                .toList();
+        final submissions = filteredList[index]
+            .value
+            .where(
+              (s) => _statusFilter == 'All' || s.status == _statusFilter,
+            )
+            .toList();
         if (submissions.isEmpty) return const SizedBox.shrink();
 
         final uploadedCount =
@@ -885,13 +912,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         return Container(
           margin: const EdgeInsets.only(bottom: 16),
           decoration: BoxDecoration(
-            color: _isDarkMode
-                ? const Color(0xFF2A3A5A)
-                : Colors.white,
+            color: _isDarkMode ? const Color(0xFF2A3A5A) : Colors.white,
             borderRadius: BorderRadius.circular(12),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(_isDarkMode ? 0.3 : 0.1),
+                color: Colors.black.withValues(alpha: _isDarkMode ? 0.3 : 0.1),
                 blurRadius: 10,
                 offset: const Offset(0, 5),
               ),
@@ -905,7 +930,8 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 child: Row(
                   children: [
                     CircleAvatar(
-                      backgroundColor: const Color(0xFF415A77).withOpacity(0.3),
+                      backgroundColor:
+                          const Color(0xFF415A77).withValues(alpha: 0.3),
                       child: const Icon(Icons.person, color: Color(0xFFFFFFFF)),
                     ),
                     const SizedBox(width: 12),
@@ -949,25 +975,23 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children:
-                      _documentTypes.map((docType) {
-                        final submission = submissions.firstWhere(
-                          (s) => s.documentType == docType,
-                          orElse:
-                              () => Submission(
-                                id: 'temp_${name}_$docType',
-                                name: name,
-                                documentType: docType,
-                                status: 'Not Submitted',
-                                submittedAt: Timestamp.now(),
-                                details: {},
-                                similarity: 0.0,
-                                verifiedFields: {},
-                              ),
-                        );
+                  children: _documentTypes.map((docType) {
+                    final submission = submissions.firstWhere(
+                      (s) => s.documentType == docType,
+                      orElse: () => Submission(
+                        id: 'temp_${name}_$docType',
+                        name: name,
+                        documentType: docType,
+                        status: 'Not Submitted',
+                        submittedAt: Timestamp.now(),
+                        details: {},
+                        similarity: 0.0,
+                        verifiedFields: {},
+                      ),
+                    );
 
-                        return _buildDocumentCard(submission);
-                      }).toList(),
+                    return _buildDocumentCard(submission);
+                  }).toList(),
                 ),
               ),
             ],
@@ -992,10 +1016,9 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         final dob = details['dob']?['matched'] ?? false;
         final aadharMatched = details['aadharNumber']?['matched'] ?? false;
 
-        detailText =
-            aadharNumber.isNotEmpty
-                ? '**** **** ${aadharNumber.replaceAll(' ', '').substring(8)}'
-                : null;
+        detailText = aadharNumber.isNotEmpty
+            ? '**** **** ${aadharNumber.replaceAll(' ', '').substring(8)}'
+            : null;
 
         verificationDetails = [
           Row(
@@ -1055,22 +1078,31 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
         ];
       }
     } else if (submission.documentType == 'Voter ID') {
-      detailText =
-          submission.status != 'Not Submitted' &&
-                  submission.verifiedFields['voterId'] != null
-              ? '**** **** ${submission.verifiedFields['voterId']!.substring(submission.verifiedFields['voterId']!.length - 4)}'
-              : null;
+      detailText = submission.status != 'Not Submitted' &&
+              submission.verifiedFields['voterId'] != null
+          ? '**** **** ${submission.verifiedFields['voterId']!.substring(submission.verifiedFields['voterId']!.length - 4)}'
+          : null;
     } else if (submission.documentType == '10th Marksheet' ||
         submission.documentType == '12th Marksheet') {
-      detailText =
-          submission.status != 'Not Submitted' &&
-                  submission.verifiedFields['percentage'] != null
-              ? '${submission.verifiedFields['percentage']}%'
-              : null;
+      detailText = submission.status != 'Not Submitted' &&
+              submission.verifiedFields['percentage'] != null
+          ? '${submission.verifiedFields['percentage']}%'
+          : null;
     }
 
     return StatefulBuilder(
       builder: (context, setState) {
+        // Tier-1/3: read quality score and fileUrl from submission details.
+        final qualityScore =
+            (submission.details['imageQualityScore'] as num?)?.toDouble() ??
+                0.0;
+        final fileUrl = (submission.details['fileUrl'] as String?) ?? '';
+        final hasImage = fileUrl.isNotEmpty;
+        final hasQualityWarning = submission.status != 'Not Submitted' &&
+            qualityScore > 0 &&
+            DocumentValidators.qualityFromScore(qualityScore) ==
+                ImageQuality.blurry;
+
         return MouseRegion(
           onEnter: (_) => setState(() => isHovered = true),
           onExit: (_) => setState(() => isHovered = false),
@@ -1086,42 +1118,58 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   width: 60,
                   padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
-                    color: _isDarkMode
-                        ? const Color(0xFF2A3A5A)
-                        : Colors.white,
+                    color: _isDarkMode ? const Color(0xFF2A3A5A) : Colors.white,
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(
-                      color: statusColor.withOpacity(0.3),
+                      color: statusColor.withValues(alpha: 0.3),
                       width: 2,
                     ),
                   ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        _getDocumentIcon(submission.documentType),
-                        color:
-                            submission.status == 'Not Submitted'
+                      // ── Thumbnail (shown when Storage URL is available) ──
+                      if (hasImage) ...[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: Image.network(
+                            fileUrl,
+                            width: 46,
+                            height: 30,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => Icon(
+                              _getDocumentIcon(submission.documentType),
+                              color: statusColor,
+                              size: 20,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                      ] else
+                        Column(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(
+                            _getDocumentIcon(submission.documentType),
+                            color: submission.status == 'Not Submitted'
                                 ? (_isDarkMode
                                         ? const Color(0xFFB0C4DE)
                                         : const Color(0xFF6B7280))
-                                    .withOpacity(0.5)
+                                    .withValues(alpha: 0.5)
                                 : statusColor,
-                        size: 20,
-                      ),
-                      const SizedBox(height: 4),
+                            size: 20,
+                          ),
+                          const SizedBox(height: 4),
+                        ]),
                       Text(
                         submission.documentType.split(' ')[0],
                         style: TextStyle(
                           fontSize: 10,
-                          color:
-                              submission.status == 'Not Submitted'
-                                  ? (_isDarkMode
-                                      ? const Color(0xFFB0C4DE)
-                                      : const Color(0xFF6B7280))
-                                  : (_isDarkMode
-                                      ? const Color(0xFFFFFFFF)
-                                      : const Color(0xFF1B263B)),
+                          color: submission.status == 'Not Submitted'
+                              ? (_isDarkMode
+                                  ? const Color(0xFFB0C4DE)
+                                  : const Color(0xFF6B7280))
+                              : (_isDarkMode
+                                  ? const Color(0xFFFFFFFF)
+                                  : const Color(0xFF1B263B)),
                           fontWeight: FontWeight.bold,
                         ),
                         textAlign: TextAlign.center,
@@ -1136,7 +1184,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: statusColor.withOpacity(0.1),
+                            color: statusColor.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
@@ -1178,7 +1226,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                   Positioned.fill(
                     child: Container(
                       decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.7),
+                        color: Colors.black.withValues(alpha: 0.7),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Column(
@@ -1203,6 +1251,33 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                             },
                           ),
                         ],
+                      ),
+                    ),
+                  ),
+                // ── Quality warning badge ───────────────────────────────
+                // Shows a small blurry-image icon in the top-left when the
+                // OCR quality score was below the blurry threshold.
+                if (hasQualityWarning)
+                  Positioned(
+                    top: 2,
+                    left: 2,
+                    child: Tooltip(
+                      message:
+                          'Blurry image (score ${qualityScore.toStringAsFixed(0)})'
+                          ' — OCR reliability may be low',
+                      child: Container(
+                        width: 14,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEF4444),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 1),
+                        ),
+                        child: const Icon(
+                          Icons.blur_on,
+                          color: Colors.white,
+                          size: 9,
+                        ),
                       ),
                     ),
                   ),

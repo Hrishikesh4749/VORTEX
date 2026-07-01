@@ -7,8 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:fluttertoast/fluttertoast.dart';
-import '/services/storage_service.dart'; // FIX: actual file upload
+import '/services/storage_service.dart';
+import '/utils/document_validators.dart';
 
 class UploadDocumentScreen extends StatefulWidget {
   final String title;
@@ -49,6 +49,10 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
   double _imageWidth = 0;
   double _imageHeight = 0;
 
+  // Tier-1: image quality score from Laplacian-variance sharpness check.
+  // Saved to Firestore so admin can see the quality badge on each submission.
+  double _imageQualityScore = 0.0;
+
   final TextRecognizer _textRecognizer = TextRecognizer();
 
   @override
@@ -76,21 +80,13 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
         });
       }
     } catch (e) {
-      Fluttertoast.showToast(
-        msg: 'Error checking upload status: $e',
-        toastLength: Toast.LENGTH_LONG,
-        gravity: ToastGravity.BOTTOM,
-      );
+      _showSnack('Error checking upload status: $e');
     }
   }
 
   void _pickImage() async {
     if (isLocked) {
-      Fluttertoast.showToast(
-        msg: 'Upload is locked. Wait for admin review or rejection.',
-        toastLength: Toast.LENGTH_LONG,
-        gravity: ToastGravity.BOTTOM,
-      );
+      _showSnack('Upload is locked. Wait for admin review or rejection.');
       return;
     }
 
@@ -126,19 +122,11 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
               });
               await _processImage(file);
             } else {
-              Fluttertoast.showToast(
-                msg: "Unable to access file path. Please try again.",
-                toastLength: Toast.LENGTH_LONG,
-                gravity: ToastGravity.BOTTOM,
-              );
+              _showSnack('Unable to access file path. Please try again.');
             }
           }
         } else {
-          Fluttertoast.showToast(
-            msg: "No valid file data found.",
-            toastLength: Toast.LENGTH_LONG,
-            gravity: ToastGravity.BOTTOM,
-          );
+          _showSnack('No valid file data found.');
         }
       } else {
         final ImagePicker picker = ImagePicker();
@@ -165,21 +153,13 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
               });
               await _processImage(file);
             } else {
-              Fluttertoast.showToast(
-                msg: "Unable to access image path. Please try again.",
-                toastLength: Toast.LENGTH_LONG,
-                gravity: ToastGravity.BOTTOM,
-              );
+              _showSnack('Unable to access image path. Please try again.');
             }
           }
         }
       }
     } catch (e) {
-      Fluttertoast.showToast(
-        msg: "Error picking image: $e",
-        toastLength: Toast.LENGTH_LONG,
-        gravity: ToastGravity.BOTTOM,
-      );
+      _showSnack('Error picking image: $e');
     }
   }
 
@@ -198,7 +178,36 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
       final frame = await codec.getNextFrame();
       final imgWidth = frame.image.width.toDouble();
       final imgHeight = frame.image.height.toDouble();
+
+      // ── Tier-1: Sharpness check ─────────────────────────────────────
+      // Must run BEFORE frame.image.dispose() while the decoded pixels
+      // are still available.  Uses pure Dart Laplacian-variance — no
+      // package, no internet, free forever.
+      final sharpness =
+          await DocumentValidators.calculateSharpness(frame.image);
       frame.image.dispose();
+
+      if (mounted) {
+        setState(() {
+          _imageQualityScore = sharpness;
+        });
+      }
+
+      // Show a non-blocking warning for blurry images so the user can
+      // retake before wasting time on bad OCR — but we never hard-block
+      // because OCR might still succeed on slightly blurry text.
+      final quality = DocumentValidators.qualityFromScore(sharpness);
+      if (quality == ImageQuality.blurry && mounted) {
+        _showSnack(
+          'Image looks blurry (score ${sharpness.toStringAsFixed(0)}). '
+          'Consider retaking for better OCR results.',
+          isError: true,
+        );
+      } else if (quality == ImageQuality.fair && mounted) {
+        _showSnack(
+          'Image quality is acceptable — OCR may miss some fields.',
+        );
+      }
 
       final inputImage = InputImage.fromFilePath(image.path);
       final RecognizedText recognizedText = await _textRecognizer.processImage(
@@ -211,6 +220,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
       if (imgWidth > 0 && imgHeight > 0) {
         for (final block in recognizedText.blocks) {
           final r = block.boundingBox;
+          // ignore: unnecessary_null_comparison — boundingBox type may vary across SDK versions
           if (r != null) {
             blocks.add({
               'text': block.text,
@@ -240,7 +250,10 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           }
         }
 
-        isVerified = matchedEssentialFields == essentialFieldCount;
+        // FIX: require at least one essential field so an empty essential
+        // list can no longer silently auto-verify a document.
+        isVerified = essentialFieldCount > 0 &&
+            matchedEssentialFields == essentialFieldCount;
 
         if (comparisonResults.isNotEmpty) {
           int totalMatched = 0;
@@ -252,23 +265,13 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
       });
 
       if (isVerified && mounted) {
-        Fluttertoast.showToast(
-          msg: 'Verified Successfully',
-          toastLength: Toast.LENGTH_LONG,
-          gravity: ToastGravity.BOTTOM,
-          backgroundColor: Colors.green,
-          textColor: Colors.white,
-        );
+        _showSnack('Verified Successfully', isSuccess: true);
       }
     } catch (e) {
       setState(() {
         extractedText = 'Error: $e';
       });
-      Fluttertoast.showToast(
-        msg: 'Processing failed: $e',
-        toastLength: Toast.LENGTH_LONG,
-        gravity: ToastGravity.BOTTOM,
-      );
+      _showSnack('Processing failed: $e');
     } finally {
       setState(() {
         isProcessing = false;
@@ -305,18 +308,33 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           if (key == 'aadharNumber') {
             final aadharPattern = RegExp(r'\b\d{4}\s?\d{4}\s?\d{4}\b');
             if (aadharPattern.hasMatch(ocrText)) {
-              final extractedAadhar =
-                  aadharPattern
+              final extractedAadhar = aadharPattern
                       .firstMatch(ocrText)
                       ?.group(0)
                       ?.replaceAll(' ', '') ??
                   '';
-              final expectedLast4 = formattedValue
-                  .replaceAll(' ', '')
-                  .substring(formattedValue.length - 4);
-              exactMatch = extractedAadhar.endsWith(expectedLast4);
-              matchedText =
-                  exactMatch ? '**** **** ${extractedAadhar.substring(8)}' : '';
+              final expectedClean = formattedValue.replaceAll(' ', '');
+              // ── Tier-1: Verhoeff check-digit validation ─────────────
+              // validateAadhaar confirms the extracted number is
+              // structurally valid before comparing.
+              final extractedIsValid =
+                  DocumentValidators.validateAadhaar(extractedAadhar);
+              if (extractedIsValid) {
+                // Compare the last 4 digits (privacy-preserving; the full
+                // number is hashed before Firestore storage — see upload).
+                final expectedLast4 =
+                    expectedClean.substring(expectedClean.length - 4);
+                exactMatch = extractedAadhar.endsWith(expectedLast4);
+              } else {
+                // OCR produced a number that fails Verhoeff — likely a
+                // misread; fall back to last-4 comparison as a partial.
+                final expectedLast4 =
+                    expectedClean.substring(expectedClean.length - 4);
+                partialMatch = extractedAadhar.endsWith(expectedLast4);
+              }
+              matchedText = (exactMatch || partialMatch)
+                  ? '**** **** ${extractedAadhar.substring(8)}'
+                  : '';
             }
           } else if (key == 'name' || key == 'state') {
             exactMatch = ocrTextLower.contains(formattedValue);
@@ -342,22 +360,27 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           break;
         case 'Voter ID':
           if (key == 'voterId') {
-            // FIX: Indian Voter IDs are alphanumeric (e.g. ABC1234567), not purely numeric.
-            // Primary pattern: 3 uppercase letters + 7 digits (most common format)
-            // Fallback: also try the older numeric-only 10-12 digit format, and 10-12 mixed format
-            final voterIdPatternAlpha = RegExp(r'\b[A-Z]{3}\d{7}\b');
-            final voterIdPatternNum = RegExp(r'\b[A-Z0-9]{10,12}\b');
-            final alphaMatch = voterIdPatternAlpha.firstMatch(ocrText);
-            final numMatch = voterIdPatternNum.firstMatch(ocrText);
-            final extractedVoterId =
-                alphaMatch?.group(0) ?? numMatch?.group(0) ?? '';
-            if (extractedVoterId.isNotEmpty) {
-              exactMatch = extractedVoterId.toLowerCase() == formattedValue.toLowerCase();
-              if (exactMatch) {
-                // If the exact length is matching and it is not purely masked
-                matchedText = '${extractedVoterId.substring(0, extractedVoterId.length - 4).replaceAll(RegExp(r'.'), '*')}${extractedVoterId.substring(extractedVoterId.length - 4)}';
-              } else {
-                  matchedText = '';
+            // ── Tier-1: Multi-pattern Voter ID extraction ─────────────
+            // Covers 6 regional EPIC formats instead of the old single
+            // 3-letter+7-digit pattern.
+            final extracted = DocumentValidators.extractVoterId(ocrText);
+            if (extracted != null && extracted.isNotEmpty) {
+              exactMatch =
+                  extracted.toLowerCase() == formattedValue.toLowerCase();
+              if (!exactMatch) {
+                // Partial: last 4 chars match (handles OCR misreads of
+                // the prefix while the numeric suffix is correct).
+                partialMatch = extracted.length >= 4 &&
+                    formattedValue.length >= 4 &&
+                    extracted.substring(extracted.length - 4).toLowerCase() ==
+                        formattedValue
+                            .substring(formattedValue.length - 4)
+                            .toLowerCase();
+              }
+              if (exactMatch || partialMatch) {
+                matchedText =
+                    '${extracted.substring(0, extracted.length - 4).replaceAll(RegExp(r'.'), '*')}'
+                    '${extracted.substring(extracted.length - 4)}';
               }
             }
           } else if (key == 'name' || key == 'fatherName' || key == 'gender') {
@@ -372,8 +395,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                   matchedText += part;
                 }
               }
-              partialMatch =
-                  nameParts.isNotEmpty &&
+              partialMatch = nameParts.isNotEmpty &&
                   matchedParts / nameParts.length >= 0.7;
             } else {
               matchedText = exactMatch ? formattedValue : '';
@@ -400,8 +422,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                   '',
                 );
                 exactMatch = simplifiedExpected == simplifiedFound;
-                partialMatch =
-                    !exactMatch &&
+                partialMatch = !exactMatch &&
                     simplifiedExpected.contains(
                       simplifiedFound.substring(0, 4),
                     );
@@ -429,7 +450,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
               matchedText = formattedValue;
             }
           } else if (key == 'hallTicket' ||
-              key == 'percentage' ||
+              key == 'totalMarks' ||
               key == 'examDate') {
             exactMatch = ocrText.contains(formattedValue);
             matchedText = exactMatch ? formattedValue : '';
@@ -454,7 +475,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
               matchedText = formattedValue;
             }
           } else if (key == 'hallTicket' ||
-              key == 'percentage' ||
+              key == 'totalMarks' ||
               key == 'examDate') {
             exactMatch = ocrText.contains(formattedValue);
             matchedText = exactMatch ? formattedValue : '';
@@ -483,11 +504,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
 
   Future<void> _uploadDocument() async {
     if (selectedImage == null && webImageBytes == null) {
-      Fluttertoast.showToast(
-        msg: 'No image selected',
-        toastLength: Toast.LENGTH_SHORT,
-        gravity: ToastGravity.BOTTOM,
-      );
+      _showSnack('No image selected');
       return;
     }
 
@@ -498,21 +515,18 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
     try {
       final user = FirebaseAuth.instance.currentUser;
       if (user == null) {
-        Fluttertoast.showToast(
-          msg: 'User not logged in',
-          toastLength: Toast.LENGTH_SHORT,
-          gravity: ToastGravity.BOTTOM,
-        );
+        _showSnack('User not logged in');
         setState(() {
           isUploading = false;
         });
         return;
       }
 
-      String safeFileName = (selectedFileName?.isNotEmpty == true) 
-          ? selectedFileName!.replaceAll(RegExp(r'\s+'), '_') 
+      String safeFileName = (selectedFileName?.isNotEmpty == true)
+          ? selectedFileName!.replaceAll(RegExp(r'\s+'), '_')
           : 'document';
-      String documentId = '${DateTime.now().millisecondsSinceEpoch}_$safeFileName';
+      String documentId =
+          '${DateTime.now().millisecondsSinceEpoch}_$safeFileName';
 
       Map<String, String> verifiedFields = {};
       comparisonResults.forEach((key, value) {
@@ -532,16 +546,13 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           bytes: webImageBytes,
         );
       } catch (e) {
-        Fluttertoast.showToast(
-          msg: 'File upload warning: $e — metadata saved without file URL',
-          toastLength: Toast.LENGTH_LONG,
-          gravity: ToastGravity.BOTTOM,
-        );
+        _showSnack('File upload warning: $e — metadata saved without file URL');
       }
 
       Map<String, dynamic> documentData = {
         'fileName': selectedFileName,
-        'submittedAt': FieldValue.serverTimestamp(), // FIX: was 'uploadDate', now matches Submission.fromMap key
+        'submittedAt': FieldValue
+            .serverTimestamp(), // FIX: was 'uploadDate', now matches Submission.fromMap key
         'verified': isVerified,
         'overallSimilarity': overallSimilarity,
         'verifiedFields': verifiedFields,
@@ -549,7 +560,12 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
         'status': isVerified ? 'Verified' : 'Pending',
         'name': widget.expectedValues['name'] ?? 'Unknown',
         'documentType': widget.title,
+        // docTypeKey stored for efficient Firestore collectionGroup queries
+        // (duplicate detection uses this to filter by document type).
+        'docTypeKey': widget.title.toLowerCase().replaceAll(' ', '_'),
         'userId': user.uid,
+        // Tier-1: image quality score for admin badge display.
+        'imageQualityScore': _imageQualityScore,
         if (fileUrl != null) 'fileUrl': fileUrl, // FIX: store download URL
         // OCR bounding-box data for admin document preview highlights
         if (_ocrBlocks.isNotEmpty) 'ocrBlocks': _ocrBlocks,
@@ -559,11 +575,21 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
 
       switch (widget.title) {
         case 'Aadhar Card':
+          // Tier-1: store hash (SHA-256) not plaintext for privacy.
+          // Two students submitting the same Aadhaar produce the same hash →
+          // admin can detect duplicates without seeing either number.
+          final rawAadhar = widget.expectedValues['aadharNumber'] ?? '';
+          documentData['aadharHash'] =
+              DocumentValidators.hashDocumentNumber(rawAadhar);
           documentData['aadharLast4'] =
               verifiedFields['aadharNumber']?.substring(
-                verifiedFields['aadharNumber']!.length - 4,
-              ) ??
-              '';
+                    verifiedFields['aadharNumber']!.length - 4,
+                  ) ??
+                  (rawAadhar.length >= 4
+                      ? rawAadhar
+                          .replaceAll(' ', '')
+                          .substring(rawAadhar.replaceAll(' ', '').length - 4)
+                      : '');
           break;
         case 'Voter ID':
           documentData['voterId'] = verifiedFields['voterId'] ?? '';
@@ -576,14 +602,14 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           documentData['medium'] = verifiedFields['medium'] ?? '';
           documentData['board'] = verifiedFields['board'] ?? '';
           documentData['hallTicket'] = verifiedFields['hallTicket'] ?? '';
-          documentData['percentage'] = verifiedFields['percentage'] ?? '';
+          documentData['totalMarks'] = verifiedFields['totalMarks'] ?? '';
           documentData['examDate'] = verifiedFields['examDate'] ?? '';
           break;
         case '12th Marksheet':
           documentData['medium'] = verifiedFields['medium'] ?? '';
           documentData['board'] = verifiedFields['board'] ?? '';
           documentData['hallTicket'] = verifiedFields['hallTicket'] ?? '';
-          documentData['percentage'] = verifiedFields['percentage'] ?? '';
+          documentData['totalMarks'] = verifiedFields['totalMarks'] ?? '';
           documentData['examDate'] = verifiedFields['examDate'] ?? '';
           break;
       }
@@ -594,10 +620,13 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           .collection('documents')
           .doc(widget.title.toLowerCase().replaceAll(' ', '_'))
           .set({
-            'name': widget.expectedValues['name'] ?? 'Unknown',
-            'timestamp': FieldValue.serverTimestamp(),
-            'locked': isVerified,
-          });
+        'name': widget.expectedValues['name'] ?? 'Unknown',
+        'timestamp': FieldValue.serverTimestamp(),
+        'locked': isVerified,
+        // FIX: persist entered values so re-upload can prefill correctly.
+        'expectedValues': widget.expectedValues,
+        'essentialFields': widget.essentialFields,
+      });
 
       await FirebaseFirestore.instance
           .collection('students')
@@ -613,15 +642,15 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           .doc(user.uid)
           .collection('userNotifications')
           .add({
-            'message':
-                'Your ${widget.title} has been uploaded and is ${isVerified ? "verified" : "pending review"}',
-            'documentType': widget.title,
-            'userId': user.uid,
-            'userName': widget.expectedValues['name'] ?? 'Unknown',
-            'timestamp': FieldValue.serverTimestamp(),
-            'type': 'user',
-            'isRead': false,
-          });
+        'message':
+            'Your ${widget.title} has been uploaded and is ${isVerified ? "verified" : "pending review"}',
+        'documentType': widget.title,
+        'userId': user.uid,
+        'userName': widget.expectedValues['name'] ?? 'Unknown',
+        'timestamp': FieldValue.serverTimestamp(),
+        'type': 'user',
+        'isRead': false,
+      });
 
       Map<String, dynamic> adminNotificationData = {
         'message':
@@ -638,28 +667,27 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
         case 'Aadhar Card':
           adminNotificationData['aadharLast4'] =
               verifiedFields['aadharNumber']?.substring(
-                verifiedFields['aadharNumber']!.length - 4,
-              ) ??
-              '';
+                    verifiedFields['aadharNumber']!.length - 4,
+                  ) ??
+                  '';
           adminNotificationData['name'] = verifiedFields['name'] ?? '';
           break;
         case 'Voter ID':
           adminNotificationData['name'] = verifiedFields['name'] ?? '';
-          adminNotificationData['voterId'] =
-              verifiedFields['voterId'] != null
-                  ? '**** **** ${verifiedFields['voterId']!.substring(verifiedFields['voterId']!.length - 4)}'
-                  : '';
+          adminNotificationData['voterId'] = verifiedFields['voterId'] != null
+              ? '**** **** ${verifiedFields['voterId']!.substring(verifiedFields['voterId']!.length - 4)}'
+              : '';
           break;
         case '10th Marksheet':
           adminNotificationData['schoolName'] =
               verifiedFields['schoolName'] ?? '';
-          adminNotificationData['percentage'] =
-              verifiedFields['percentage'] ?? '';
+          adminNotificationData['totalMarks'] =
+              verifiedFields['totalMarks'] ?? '';
           adminNotificationData['examDate'] = verifiedFields['examDate'] ?? '';
           break;
         case '12th Marksheet':
-          adminNotificationData['percentage'] =
-              verifiedFields['percentage'] ?? '';
+          adminNotificationData['totalMarks'] =
+              verifiedFields['totalMarks'] ?? '';
           adminNotificationData['examDate'] = verifiedFields['examDate'] ?? '';
           break;
       }
@@ -670,11 +698,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           .collection('adminNotifications')
           .add(adminNotificationData);
 
-      Fluttertoast.showToast(
-        msg: 'Document verification data saved successfully',
-        toastLength: Toast.LENGTH_LONG,
-        gravity: ToastGravity.BOTTOM,
-      );
+      _showSnack('Document verification data saved successfully');
 
       if (mounted) {
         setState(() {
@@ -683,11 +707,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
         Navigator.pop(context);
       }
     } catch (e) {
-      Fluttertoast.showToast(
-        msg: 'Upload failed: $e',
-        toastLength: Toast.LENGTH_LONG,
-        gravity: ToastGravity.BOTTOM,
-      );
+      _showSnack('Upload failed: $e');
     } finally {
       if (mounted) {
         setState(() {
@@ -701,6 +721,25 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
   void dispose() {
     _textRecognizer.close();
     super.dispose();
+  }
+
+  /// Lightweight replacement for Fluttertoast — uses the Scaffold snackbar
+  /// which avoids the deprecated Android Toast.view API entirely.
+  void _showSnack(String message,
+      {bool isError = false, bool isSuccess = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isSuccess
+            ? const Color(0xFF10B981)
+            : isError
+                ? const Color(0xFFEF4444)
+                : null,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      ),
+    );
   }
 
   @override
@@ -745,10 +784,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors:
-                _isDarkMode
-                    ? [const Color(0xFF1B263B), const Color(0xFF0A111F)]
-                    : [const Color(0xFFFFFFFF), const Color(0xFFF5F7FA)],
+            colors: _isDarkMode
+                ? [const Color(0xFF1B263B), const Color(0xFF0A111F)]
+                : [const Color(0xFFFFFFFF), const Color(0xFFF5F7FA)],
           ),
         ),
         child: SafeArea(
@@ -768,27 +806,58 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                       : "Please upload a clear image of your ${widget.title} for verification",
                   style: TextStyle(
                     fontSize: 14,
-                    color:
-                        _isDarkMode
-                            ? const Color(0xFFB0C4DE)
-                            : const Color(0xFF6B7280),
+                    color: _isDarkMode
+                        ? const Color(0xFFB0C4DE)
+                        : const Color(0xFF6B7280),
                   ),
                   textAlign: TextAlign.center,
                 ),
+                // ── Tier-1: quality badge (shown after image is picked) ──
+                if (_imageQualityScore > 0) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        DocumentValidators.qualityFromScore(
+                                    _imageQualityScore) ==
+                                ImageQuality.sharp
+                            ? Icons.check_circle_outline
+                            : DocumentValidators.qualityFromScore(
+                                        _imageQualityScore) ==
+                                    ImageQuality.fair
+                                ? Icons.warning_amber_outlined
+                                : Icons.error_outline,
+                        size: 14,
+                        color: Color(DocumentValidators.qualityColorValue(
+                            _imageQualityScore)),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        DocumentValidators.qualityLabel(_imageQualityScore),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(DocumentValidators.qualityColorValue(
+                              _imageQualityScore)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 24),
                 Expanded(
                   child: SingleChildScrollView(
                     child: Container(
                       decoration: BoxDecoration(
-                        color:
-                            _isDarkMode
-                                ? const Color(0xFF2A3A5A)
-                                : const Color(0xFFFFFFFF).withOpacity(0.9),
-                        borderRadius: BorderRadius.circular(10),
+                        color: _isDarkMode
+                            ? const Color(0xFF2A3A5A)
+                            : const Color(0xFFFFFFFF).withValues(alpha: 0.9),
+                        borderRadius: BorderRadius.circular(12),
                         boxShadow: [
                           BoxShadow(
-                            color: Colors.black.withOpacity(
-                              _isDarkMode ? 0.3 : 0.1,
+                            color: Colors.black.withValues(
+                              alpha: _isDarkMode ? 0.3 : 0.1,
                             ),
                             blurRadius: 10,
                             offset: const Offset(0, 5),
@@ -805,19 +874,17 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                           if (isProcessing) ...[
                             const SizedBox(height: 16),
                             CircularProgressIndicator(
-                              color:
-                                  _isDarkMode
-                                      ? const Color(0xFFB0C4DE)
-                                      : const Color(0xFF415A77),
+                              color: _isDarkMode
+                                  ? const Color(0xFFB0C4DE)
+                                  : const Color(0xFF415A77),
                             ),
                             const SizedBox(height: 8),
                             Text(
                               'Processing with ML Kit...',
                               style: TextStyle(
-                                color:
-                                    _isDarkMode
-                                        ? const Color(0xFFB0C4DE)
-                                        : const Color(0xFF6B7280),
+                                color: _isDarkMode
+                                    ? const Color(0xFFB0C4DE)
+                                    : const Color(0xFF6B7280),
                               ),
                               textAlign: TextAlign.center,
                             ),
@@ -829,10 +896,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                               style: TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
-                                color:
-                                    _isDarkMode
-                                        ? const Color(0xFFFFFFFF)
-                                        : const Color(0xFF1B263B),
+                                color: _isDarkMode
+                                    ? const Color(0xFFFFFFFF)
+                                    : const Color(0xFF1B263B),
                               ),
                             ),
                             const SizedBox(height: 8),
@@ -844,10 +910,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                                 style: TextStyle(
                                   fontSize: 18,
                                   fontWeight: FontWeight.bold,
-                                  color:
-                                      _isDarkMode
-                                          ? const Color(0xFFFFFFFF)
-                                          : const Color(0xFF1B263B),
+                                  color: _isDarkMode
+                                      ? const Color(0xFFFFFFFF)
+                                      : const Color(0xFF1B263B),
                                 ),
                               ),
                               const SizedBox(height: 8),
@@ -874,14 +939,11 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
   Widget _buildImagePickerCard() {
     return Container(
       decoration: BoxDecoration(
-        color:
-            _isDarkMode
-                ? const Color(0xFF2A3A5A)
-                : const Color(0xFFF1F5F9),
-        borderRadius: BorderRadius.circular(10),
+        color: _isDarkMode ? const Color(0xFF2A3A5A) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(_isDarkMode ? 0.3 : 0.1),
+            color: Colors.black.withValues(alpha: _isDarkMode ? 0.3 : 0.1),
             blurRadius: 10,
             offset: const Offset(0, 5),
           ),
@@ -898,10 +960,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
               Icon(
                 Icons.upload_file,
                 size: 48,
-                color:
-                    _isDarkMode
-                        ? const Color(0xFFB0C4DE)
-                        : const Color(0xFF415A77),
+                color: _isDarkMode
+                    ? const Color(0xFFB0C4DE)
+                    : const Color(0xFF415A77),
               ),
               const SizedBox(height: 12),
               Text(
@@ -909,10 +970,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w500,
-                  color:
-                      _isDarkMode
-                          ? const Color(0xFFFFFFFF)
-                          : const Color(0xFF1B263B),
+                  color: _isDarkMode
+                      ? const Color(0xFFFFFFFF)
+                      : const Color(0xFF1B263B),
                 ),
                 textAlign: TextAlign.center,
               ),
@@ -921,10 +981,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                 "Supported: JPG, PNG",
                 style: TextStyle(
                   fontSize: 12,
-                  color:
-                      _isDarkMode
-                          ? const Color(0xFFB0C4DE)
-                          : const Color(0xFF6B7280),
+                  color: _isDarkMode
+                      ? const Color(0xFFB0C4DE)
+                      : const Color(0xFF6B7280),
                 ),
               ),
             ],
@@ -938,32 +997,26 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 16),
       decoration: BoxDecoration(
-        color:
-            _isDarkMode
-                ? const Color(0xFF2A3A5A)
-                : const Color(0xFFF1F5F9),
-        borderRadius: BorderRadius.circular(10),
+        color: _isDarkMode ? const Color(0xFF2A3A5A) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(_isDarkMode ? 0.3 : 0.1),
+            color: Colors.black.withValues(alpha: _isDarkMode ? 0.3 : 0.1),
             blurRadius: 10,
             offset: const Offset(0, 5),
           ),
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
         child: Container(
           height: 200,
           width: double.infinity,
           color:
-              _isDarkMode
-                  ? const Color(0xFF1B263B)
-                  : const Color(0xFFF5F7FA),
-          child:
-              web
-                  ? Image.memory(webImageBytes!, fit: BoxFit.contain)
-                  : Image.file(selectedImage!, fit: BoxFit.contain),
+              _isDarkMode ? const Color(0xFF1B263B) : const Color(0xFFF5F7FA),
+          child: web
+              ? Image.memory(webImageBytes!, fit: BoxFit.contain)
+              : Image.file(selectedImage!, fit: BoxFit.contain),
         ),
       ),
     );
@@ -972,14 +1025,11 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
   Widget _buildExtractedTextCard() {
     return Container(
       decoration: BoxDecoration(
-        color:
-            _isDarkMode
-                ? const Color(0xFF2A3A5A)
-                : const Color(0xFFF1F5F9),
-        borderRadius: BorderRadius.circular(10),
+        color: _isDarkMode ? const Color(0xFF2A3A5A) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(_isDarkMode ? 0.3 : 0.1),
+            color: Colors.black.withValues(alpha: _isDarkMode ? 0.3 : 0.1),
             blurRadius: 10,
             offset: const Offset(0, 5),
           ),
@@ -992,9 +1042,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           style: TextStyle(
             fontSize: 14,
             color:
-                _isDarkMode
-                    ? const Color(0xFFFFFFFF)
-                    : const Color(0xFF1B263B),
+                _isDarkMode ? const Color(0xFFFFFFFF) : const Color(0xFF1B263B),
           ),
         ),
       ),
@@ -1004,14 +1052,11 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
   Widget _buildVerificationResultsCard() {
     return Container(
       decoration: BoxDecoration(
-        color:
-            _isDarkMode
-                ? const Color(0xFF2A3A5A)
-                : const Color(0xFFF1F5F9),
-        borderRadius: BorderRadius.circular(10),
+        color: _isDarkMode ? const Color(0xFF2A3A5A) : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(12),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(_isDarkMode ? 0.3 : 0.1),
+            color: Colors.black.withValues(alpha: _isDarkMode ? 0.3 : 0.1),
             blurRadius: 10,
             offset: const Offset(0, 5),
           ),
@@ -1047,10 +1092,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
-                color:
-                    _isDarkMode
-                        ? const Color(0xFF1B263B)
-                        : const Color(0xFFF5F7FA),
+                color: _isDarkMode
+                    ? const Color(0xFF1B263B)
+                    : const Color(0xFFF5F7FA),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
@@ -1073,15 +1117,13 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
               final bool isEssential = result['isEssential'] as bool;
 
               if (entry.key == 'aadharNumber') {
-                matchedText =
-                    matched
-                        ? '**** **** ${matchedText.substring(matchedText.length - 4)}'
-                        : '';
+                matchedText = matched
+                    ? '**** **** ${matchedText.substring(matchedText.length - 4)}'
+                    : '';
               } else if (entry.key == 'voterId') {
-                matchedText =
-                    matched
-                        ? '**** **** ${matchedText.substring(matchedText.length - 4)}'
-                        : '';
+                matchedText = matched
+                    ? '**** **** ${matchedText.substring(matchedText.length - 4)}'
+                    : '';
               }
 
               return Padding(
@@ -1103,10 +1145,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w600,
-                              color:
-                                  _isDarkMode
-                                      ? const Color(0xFFFFFFFF)
-                                      : const Color(0xFF1B263B),
+                              color: _isDarkMode
+                                  ? const Color(0xFFFFFFFF)
+                                  : const Color(0xFF1B263B),
                             ),
                           ),
                         ),
@@ -1116,26 +1157,24 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                             vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color:
-                                exactMatch
-                                    ? Colors.green.withOpacity(0.1)
-                                    : partialMatch
-                                    ? Colors.orange.withOpacity(0.1)
-                                    : Colors.red.withOpacity(0.1),
+                            color: exactMatch
+                                ? Colors.green.withValues(alpha: 0.1)
+                                : partialMatch
+                                    ? Colors.orange.withValues(alpha: 0.1)
+                                    : Colors.red.withValues(alpha: 0.1),
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
                             exactMatch
                                 ? "Exact"
                                 : partialMatch
-                                ? "Partial"
-                                : "Missing",
+                                    ? "Partial"
+                                    : "Missing",
                             style: TextStyle(
                               fontSize: 12,
-                              color:
-                                  exactMatch
-                                      ? Colors.green
-                                      : partialMatch
+                              color: exactMatch
+                                  ? Colors.green
+                                  : partialMatch
                                       ? Colors.orange
                                       : Colors.red,
                             ),
@@ -1153,10 +1192,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                             "Expected: ${widget.expectedValues[entry.key] ?? 'N/A'}",
                             style: TextStyle(
                               fontSize: 13,
-                              color:
-                                  _isDarkMode
-                                      ? const Color(0xFFB0C4DE)
-                                      : const Color(0xFF6B7280),
+                              color: _isDarkMode
+                                  ? const Color(0xFFB0C4DE)
+                                  : const Color(0xFF6B7280),
                             ),
                           ),
                           if (matched && partialMatch)
@@ -1179,9 +1217,7 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                             fontSize: 12,
                             fontStyle: FontStyle.italic,
                             color:
-                                _isDarkMode
-                                    ? Colors.amber
-                                    : Colors.deepOrange,
+                                _isDarkMode ? Colors.amber : Colors.deepOrange,
                           ),
                         ),
                       ),
@@ -1197,10 +1233,9 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
                   style: TextStyle(
                     fontSize: 12,
                     fontStyle: FontStyle.italic,
-                    color:
-                        _isDarkMode
-                            ? const Color(0xFFB0C4DE)
-                            : const Color(0xFF6B7280),
+                    color: _isDarkMode
+                        ? const Color(0xFFB0C4DE)
+                        : const Color(0xFF6B7280),
                   ),
                 ),
               ),
@@ -1235,40 +1270,39 @@ class _UploadDocumentScreenState extends State<UploadDocumentScreen> {
           shadowColor: Colors.transparent,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
-        child:
-            isUploading
-                ? const Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          Color(0xFFFFFFFF),
-                        ),
-                        strokeWidth: 2,
+        child: isUploading
+            ? const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        Color(0xFFFFFFFF),
                       ),
+                      strokeWidth: 2,
                     ),
-                    SizedBox(width: 8),
-                    Text(
-                      "Uploading...",
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFFFFFFFF),
-                      ),
-                    ),
-                  ],
-                )
-                : Text(
-                  isLocked ? "Upload Locked" : "Upload Document",
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFFFFFFFF),
                   ),
+                  SizedBox(width: 8),
+                  Text(
+                    "Uploading...",
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFFFFFFFF),
+                    ),
+                  ),
+                ],
+              )
+            : Text(
+                isLocked ? "Upload Locked" : "Upload Document",
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFFFFFFFF),
                 ),
+              ),
       ),
     );
   }

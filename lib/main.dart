@@ -11,7 +11,7 @@ import 'firebase_options.dart';
 import 'widgets/splash_screen.dart';
 import 'utils/profile_image_notifier.dart';
 import 'utils/app_constants.dart';
-import 'utils/theme.dart'; // FIX: use custom AppTheme
+import 'utils/theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,7 +22,7 @@ void main() async {
     await ProfileImageNotifier.init();
     runApp(const MyApp());
   } catch (e) {
-    print('Failed to initialize Firebase: $e');
+    debugPrint('Failed to initialize Firebase: $e');
     runApp(
       MaterialApp(
         home: Scaffold(
@@ -37,23 +37,29 @@ class MyApp extends StatefulWidget {
   const MyApp({super.key});
 
   @override
-  _MyAppState createState() => _MyAppState();
+  State<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
+class _MyAppState extends State<MyApp> {
   bool _isDarkMode = false;
-  bool _showSplashScreen = true;
-  bool _isFreshLaunch = true;
 
-  // Cache only the "where should we land" decision (not the widget instance),
-  // so theme toggles rebuild pages with the latest `isDarkMode`.
-  Future<_InitialDestination>? _initialDestinationFuture;
+  // True only for the very first build of this process.
+  // Set to false when the splash animation finishes — never reset after that.
+  // _isFreshLaunch / AppLifecycleState.resumed is intentionally NOT used
+  // because resumed fires during the initial startup sequence and would flip
+  // the condition mid-animation, causing the splash to appear twice.
+  bool _showSplash = true;
+
+  // Destination lookup starts immediately in initState so that by the time
+  // the 2.2-second splash animation finishes, the future is already resolved
+  // and the FutureBuilder shows the home screen with no extra delay.
+  late Future<_InitialDestination> _destinationFuture;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _loadDarkModePref();
+    _destinationFuture = _getInitialDestination();
   }
 
   Future<void> _loadDarkModePref() async {
@@ -65,80 +71,47 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
   }
 
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    super.didChangeAppLifecycleState(state);
-    if (state == AppLifecycleState.resumed) {
-      setState(() {
-        _isFreshLaunch = false;
-      });
-    } else if (state == AppLifecycleState.detached) {
-      setState(() {
-        _isFreshLaunch = true;
-        _showSplashScreen = true;
-        _initialDestinationFuture = null; // Reset cache on full app close
-      });
-    }
-  }
-
   void toggleDarkMode() async {
     final prefs = await SharedPreferences.getInstance();
-    setState(() {
-      _isDarkMode = !_isDarkMode;
-      // Do NOT reset the destination cache; only theme changes.
-    });
+    setState(() => _isDarkMode = !_isDarkMode);
     await prefs.setBool(AppConstants.prefDarkMode, _isDarkMode);
   }
 
   Future<_InitialDestination> _getInitialDestination() async {
     try {
       final user = FirebaseAuth.instance.currentUser;
-      if (user != null) {
-        await ProfileImageNotifier.init();
-        final userDoc = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(user.uid)
-            .get();
-        final role = userDoc.exists ? userDoc.data()!['role'] : 'student';
+      if (user == null) return _InitialDestination.auth;
 
-        if (role == 'admin') {
-          return _InitialDestination.adminDashboard;
-        }
+      await ProfileImageNotifier.init();
 
-        final studentDoc = await FirebaseFirestore.instance
-            .collection('students')
-            .doc(user.uid)
-            .get();
+      final userDoc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .get();
 
-        if (studentDoc.exists &&
-            (studentDoc.data() as Map<String, dynamic>)
-                .containsKey('firstName')) {
-          return _InitialDestination.studentDashboard;
-        } else {
-          return _InitialDestination.studentDetails;
-        }
-      }
-      return _InitialDestination.auth;
+      final role =
+          userDoc.exists ? (userDoc.data()!['role'] ?? 'student') : 'student';
+
+      if (role == 'admin') return _InitialDestination.adminDashboard;
+
+      final studentDoc = await FirebaseFirestore.instance
+          .collection('students')
+          .doc(user.uid)
+          .get();
+
+      final hasDetails = studentDoc.exists &&
+          (studentDoc.data() as Map<String, dynamic>).containsKey('firstName');
+
+      return hasDetails
+          ? _InitialDestination.studentDashboard
+          : _InitialDestination.studentDetails;
     } catch (e) {
-      print('Error in _getInitialScreen: $e');
+      debugPrint('Error in _getInitialDestination: $e');
       return _InitialDestination.error;
     }
   }
 
-  void _onSplashAnimationComplete() {
-    setState(() {
-      _showSplashScreen = false;
-      _initialDestinationFuture ??= _getInitialDestination();
-    });
-  }
-
-  Widget _buildHomeForDestination(_InitialDestination dest) {
+  Widget _buildDestination(_InitialDestination dest) {
     switch (dest) {
       case _InitialDestination.adminDashboard:
         return AdminDashboardScreen(
@@ -156,21 +129,24 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           isDarkMode: _isDarkMode,
         );
       case _InitialDestination.auth:
-        return AuthPage(toggleDarkMode: toggleDarkMode, isDarkMode: _isDarkMode);
+        return AuthPage(
+          toggleDarkMode: toggleDarkMode,
+          isDarkMode: _isDarkMode,
+        );
       case _InitialDestination.error:
         return Scaffold(
           body: Center(
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Text('Error loading app'),
+                const Text('Something went wrong loading the app.'),
                 const SizedBox(height: 16),
                 ElevatedButton(
                   onPressed: () async {
                     await FirebaseAuth.instance.signOut();
                     if (!mounted) return;
                     setState(() {
-                      _initialDestinationFuture = null;
+                      _destinationFuture = _getInitialDestination();
                     });
                   },
                   child: const Text('Return to Login'),
@@ -187,28 +163,46 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Vortex Dashboard',
-      // FIX: Use AppTheme instead of raw ThemeData.dark()/light()
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
-      home: _isFreshLaunch && _showSplashScreen
+      home: _showSplash
+          // ── Splash plays exactly once ───────────────────────────────
+          // _showSplash is only set to false by _onAnimationComplete,
+          // which fires after the 2.2-second animation.  Nothing else
+          // can set it back to true, so the splash never repeats.
           ? CustomSplashScreen(
               isDarkMode: _isDarkMode,
-              onAnimationComplete: _onSplashAnimationComplete,
+              onAnimationComplete: () {
+                setState(() => _showSplash = false);
+              },
             )
+          // ── After animation: go straight to the resolved destination ─
+          // _destinationFuture started in initState (parallel to splash)
+          // so it resolves well before the animation ends.  The waiting
+          // branch is a safety net for very slow cold-starts only.
           : FutureBuilder<_InitialDestination>(
-              future: _initialDestinationFuture ??= _getInitialDestination(),
+              future: _destinationFuture,
               builder: (context, snapshot) {
-                if (snapshot.connectionState == ConnectionState.waiting) {
-                  return CustomSplashScreen(isDarkMode: _isDarkMode);
-                }
-                if (snapshot.hasError) {
+                if (!snapshot.hasData) {
+                  // Rare: Firestore was slower than 2.2 s.
+                  // Show a plain branded indicator — never a second splash.
                   return Scaffold(
-                    body: Center(child: Text('Error: ${snapshot.error}')),
+                    backgroundColor: _isDarkMode
+                        ? const Color(0xFF1B263B)
+                        : const Color(0xFFFFFFFF),
+                    body: Center(
+                      child: CircularProgressIndicator(
+                        color: _isDarkMode
+                            ? const Color(0xFFB0C4DE)
+                            : const Color(0xFF415A77),
+                        strokeWidth: 3,
+                      ),
+                    ),
                   );
                 }
-                final dest = snapshot.data ?? _InitialDestination.auth;
-                return _buildHomeForDestination(dest);
+                return _buildDestination(
+                    snapshot.data ?? _InitialDestination.auth);
               },
             ),
     );

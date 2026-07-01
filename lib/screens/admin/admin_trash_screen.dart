@@ -5,10 +5,13 @@ class AdminTrashScreen extends StatefulWidget {
   const AdminTrashScreen({super.key});
 
   @override
-  _AdminTrashScreenState createState() => _AdminTrashScreenState();
+  State<AdminTrashScreen> createState() => _AdminTrashScreenState();
 }
 
 class _AdminTrashScreenState extends State<AdminTrashScreen> {
+  // Tracks ids already scheduled for auto-deletion to avoid duplicate calls.
+  final Set<String> _scheduledForDeletion = {};
+
   // Stream to fetch trashed notifications for admin
   Stream<QuerySnapshot> _getTrashedNotifications() {
     return FirebaseFirestore.instance
@@ -41,18 +44,24 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
           .doc(notificationId)
           .delete();
 
+      if (!mounted) return;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('Notification restored')));
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Error restoring notification: $e')),
       );
     }
   }
 
-  // Permanently delete a notification
-  Future<void> _permanentlyDeleteNotification(String notificationId) async {
+  // Permanently delete a notification. [silent] suppresses UI feedback for
+  // automatic (retention) cleanup so it never runs during a build.
+  Future<void> _permanentlyDeleteNotification(
+    String notificationId, {
+    bool silent = false,
+  }) async {
     try {
       await FirebaseFirestore.instance
           .collection('notifications')
@@ -61,14 +70,35 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
           .doc(notificationId)
           .delete();
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Notification permanently deleted')),
-      );
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Notification permanently deleted')),
+        );
+      }
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error deleting notification: $e')),
-      );
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error deleting notification: $e')),
+        );
+      }
     }
+  }
+
+  // FIX: run retention cleanup AFTER the frame instead of during build.
+  void _autoDeleteExpired(List<QueryDocumentSnapshot> docs) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      for (final doc in docs) {
+        if (_scheduledForDeletion.contains(doc.id)) continue;
+        final data = doc.data() as Map<String, dynamic>;
+        final deletedAt = data['deletedAt'] as Timestamp?;
+        if (deletedAt == null) continue;
+        if (DateTime.now().difference(deletedAt.toDate()).inDays >= 15) {
+          _scheduledForDeletion.add(doc.id);
+          _permanentlyDeleteNotification(doc.id, silent: true);
+        }
+      }
+    });
   }
 
   @override
@@ -127,11 +157,12 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
                     decoration: BoxDecoration(
                       color: isDarkMode
                           ? const Color(0xFF2A3A5A)
-                          : const Color(0xFFFFFFFF).withOpacity(0.9),
+                          : const Color(0xFFFFFFFF).withValues(alpha: 0.9),
                       borderRadius: BorderRadius.circular(10),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(isDarkMode ? 0.3 : 0.1),
+                          color:
+                              Colors.black.withValues(alpha: isDarkMode ? 0.3 : 0.1),
                           blurRadius: 10,
                           offset: const Offset(0, 5),
                         ),
@@ -153,29 +184,18 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
 
               final notifications = snapshot.data!.docs;
 
-              // Filter out notifications older than 15 days and delete them
-              for (var doc in notifications) {
-                final data = doc.data() as Map<String, dynamic>;
-                final deletedAt = data['deletedAt'] as Timestamp?;
-                if (deletedAt != null) {
-                  final deletedDate = deletedAt.toDate();
-                  final daysSinceDeletion =
-                      DateTime.now().difference(deletedDate).inDays;
-                  if (daysSinceDeletion >= 15) {
-                    _permanentlyDeleteNotification(doc.id);
-                  }
-                }
-              }
+              // FIX: schedule retention cleanup after the frame (was deleting
+              // docs and showing snackbars during build).
+              _autoDeleteExpired(notifications);
 
               // Display remaining notifications
-              final remainingNotifications =
-                  notifications.where((doc) {
-                    final data = doc.data() as Map<String, dynamic>;
-                    final deletedAt = data['deletedAt'] as Timestamp?;
-                    if (deletedAt == null) return true;
-                    final deletedDate = deletedAt.toDate();
-                    return DateTime.now().difference(deletedDate).inDays < 15;
-                  }).toList();
+              final remainingNotifications = notifications.where((doc) {
+                final data = doc.data() as Map<String, dynamic>;
+                final deletedAt = data['deletedAt'] as Timestamp?;
+                if (deletedAt == null) return true;
+                final deletedDate = deletedAt.toDate();
+                return DateTime.now().difference(deletedDate).inDays < 15;
+              }).toList();
 
               if (remainingNotifications.isEmpty) {
                 return Center(
@@ -184,11 +204,12 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
                     decoration: BoxDecoration(
                       color: isDarkMode
                           ? const Color(0xFF2A3A5A)
-                          : const Color(0xFFFFFFFF).withOpacity(0.9),
+                          : const Color(0xFFFFFFFF).withValues(alpha: 0.9),
                       borderRadius: BorderRadius.circular(10),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withOpacity(isDarkMode ? 0.3 : 0.1),
+                          color:
+                              Colors.black.withValues(alpha: isDarkMode ? 0.3 : 0.1),
                           blurRadius: 10,
                           offset: const Offset(0, 5),
                         ),
@@ -212,18 +233,14 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
                 padding: const EdgeInsets.all(16),
                 itemCount: remainingNotifications.length,
                 itemBuilder: (context, index) {
-                  final notification =
-                      remainingNotifications[index].data()
-                          as Map<String, dynamic>;
+                  final notification = remainingNotifications[index].data()
+                      as Map<String, dynamic>;
                   final notificationId = remainingNotifications[index].id;
                   final deletedAt = notification['deletedAt'] as Timestamp?;
-                  final daysLeft =
-                      deletedAt != null
-                          ? 15 -
-                              DateTime.now()
-                                  .difference(deletedAt.toDate())
-                                  .inDays
-                          : 15;
+                  final daysLeft = deletedAt != null
+                      ? 15 -
+                          DateTime.now().difference(deletedAt.toDate()).inDays
+                      : 15;
 
                   return Card(
                     color: isDarkMode
@@ -266,11 +283,10 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
                               Icons.restore,
                               color: Colors.green,
                             ),
-                            onPressed:
-                                () => _restoreNotification(
-                                  notificationId,
-                                  notification,
-                                ),
+                            onPressed: () => _restoreNotification(
+                              notificationId,
+                              notification,
+                            ),
                           ),
                           IconButton(
                             icon: const Icon(
@@ -282,20 +298,23 @@ class _AdminTrashScreenState extends State<AdminTrashScreen> {
                                 context: context,
                                 builder: (ctx) => AlertDialog(
                                   title: const Text('Delete Permanently?'),
-                                  content: const Text('This action cannot be undone. Are you sure?'),
+                                  content: const Text(
+                                      'This action cannot be undone. Are you sure?'),
                                   actions: [
                                     TextButton(
-                                      onPressed: () => Navigator.pop(ctx, false),
+                                      onPressed: () =>
+                                          Navigator.pop(ctx, false),
                                       child: const Text('Cancel'),
                                     ),
                                     TextButton(
                                       onPressed: () => Navigator.pop(ctx, true),
-                                      child: const Text('Delete', style: TextStyle(color: Colors.red)),
+                                      child: const Text('Delete',
+                                          style: TextStyle(color: Colors.red)),
                                     ),
                                   ],
                                 ),
                               );
-                              
+
                               if (confirm == true && mounted) {
                                 _permanentlyDeleteNotification(notificationId);
                               }
